@@ -213,6 +213,26 @@ try {
         });
     }
 
+    for (const src of ['demo-room.glb', 'demo-room.csv']) {
+        await check(`${src} is listed as a splat and reads back as an input`, async () => {
+            const { json } = await api('GET', `/api/files?project=${PROJECT}`);
+            const f = json.files.find((x) => x.name === src);
+            assert(f?.kind === 'splat' && f.viewable === null, `listing: ${JSON.stringify(f)}`);
+            const job = await runJob('/api/convert', { input: src, format: 'ply' });
+            assert(job.status === 'done', `job ${job.status}: ${(job.log || '').slice(-200)}`);
+            const trim = await runJob('/api/trim', { input: src, options: { mode: 'remove', sphere: [0, 0, 0, 0.5] } });
+            assert(trim.status === 'done', `trim ${trim.status}: ${(trim.log || '').slice(-200)}`);
+        });
+    }
+
+    await check('collision output is rejected as a splat input (400)', async () => {
+        const file = path.join(projectDir, 'fake.collision.glb');
+        await fsp.writeFile(file, 'x');
+        const r = await api('POST', '/api/convert', { project: PROJECT, input: 'fake.collision.glb', format: 'ply' });
+        await fsp.rm(file);
+        assert(r.status === 400 && /not a splat/.test(r.json?.error ?? ''), `${r.status} ${JSON.stringify(r.json)}`);
+    });
+
     // lod-meta.json (our own streamed-SOG output) is a valid INPUT too, with the
     // same --select-lod capability offered for .lcc/.lcc2 input
     await check('--select-lod reads back a subset of a streamed-SOG (lod-meta.json) bundle', async () => {
@@ -272,6 +292,7 @@ try {
             `settings defaults: ${JSON.stringify(s)}`);
         assert(s.device === (SKIP_GPU ? 'cpu' : 'auto') && s.maxWorkers === undefined && s.webpEffort === undefined,
             `settings device/workers: ${JSON.stringify(s)}`);
+        assert(s.sogVersion === undefined && s.shColorError === undefined, `settings SOG defaults: ${JSON.stringify(s)}`);
         assert(s.chunkMin === 8 && s.fileCount === undefined, `settings chunkMin/fileCount: ${JSON.stringify(s)}`);
         assert(s.decimateAlgorithm === 'adaptive', `settings decimateAlgorithm: ${s.decimateAlgorithm}`);
     });
@@ -524,6 +545,48 @@ try {
     await check('SOG SH iterations (-i)', async () => {
         const job = await runJob('/api/convert', { input: 'demo-room.ply', format: 'sog', options: { device: SKIP_GPU ? 'cpu' : 'auto', iterations: 7 } });
         assert(job.status === 'done' && /-i 7\b/.test(job.command), `cmd: ${job.command}`);
+    });
+
+    await check('SOG version + SH palette flags', async () => {
+        const post = (format, options) => api('POST', '/api/convert', { project: PROJECT, input: 'demo-room.ply', format, options });
+        const plain = await runJob('/api/convert', { input: 'demo-room.ply', format: 'sog', options: { device: 'cpu' } });
+        assert(!/--sog-version|--sh-color-error|--sh-palette-size/.test(plain.command) && / -i 10\b/.test(plain.command), `defaults changed: ${plain.command}`);
+        const fixed = await runJob('/api/convert', { input: 'demo-room.ply', format: 'sog', options: { device: 'cpu', sogVersion: 2, shPaletteSize: 4096, iterations: 5 } });
+        assert(fixed.status === 'done', `job ${fixed.status}: ${(fixed.log || '').slice(-200)}`);
+        assert(/--sog-version 2\b/.test(fixed.command) && /--sh-palette-size 4096\b/.test(fixed.command) && / -i 5\b/.test(fixed.command), `cmd: ${fixed.command}`);
+        const lod = await runJob('/api/convert', { input: 'demo-room.ply', format: 'lod', options: { device: SKIP_GPU ? 'cpu' : 'auto', lodLevels: 2, sogVersion: 2, shColorError: 10 } });
+        assert(lod.status === 'done', `lod ${lod.status}: ${(lod.log || '').slice(-200)}`);
+        assert(/--sog-version 2\b/.test(lod.command) && /--sh-color-error 10\b/.test(lod.command), `cmd: ${lod.command}`);
+        const bm = JSON.parse(fs.readFileSync(path.join(projectDir, 'demo-room-lod', 'build-meta.json'), 'utf8'));
+        assert(bm.settings.sogVersion === 2 && bm.settings.shColorError === 10, `build-meta: ${JSON.stringify(bm.settings)}`);
+        for (const [format, options] of [
+            ['sog', { sogVersion: 4 }], ['html', { sogVersion: 2 }], ['sog', { shColorError: 0 }],
+            ['sog', { shPaletteSize: 4096, shColorError: 2 }], ['sog', { shPaletteSize: 131072, sogVersion: 2 }],
+            ['html', { shPaletteSize: 4096 }], ['lod', { shPaletteSize: 4096 }]
+        ]) {
+            const r = await post(format, options);
+            assert(r.status === 400, `${format} ${JSON.stringify(options)} should 400, got ${r.status}`);
+        }
+    });
+
+    await check('PLY compatibility (--ply-inria / --ply-logit-opacity; non-PLY → 400)', async () => {
+        const inria = await runJob('/api/convert', { input: 'demo-room.ply', format: 'ply', options: { plyCompat: 'inria' } });
+        assert(inria.status === 'done' && /--ply-inria\b/.test(inria.command), `cmd: ${inria.command}`);
+        const header = fs.readFileSync(path.join(projectDir, 'demo-room-converted.ply')).subarray(0, 2000).toString('latin1');
+        assert(/property float nx\n/.test(header), `no INRIA normals: ${header.slice(0, 300)}`);
+        const logit = await runJob('/api/convert', { input: 'demo-room.ply', format: 'ply', options: { plyCompat: 'logit', decimate: '50%', decimateAlgorithm: 'uniform', device: 'cpu' } });
+        assert(logit.status === 'done' && /--ply-logit-opacity\b/.test(logit.command), `cmd: ${logit.command} ${(logit.log || '').slice(-200)}`);
+        for (const [format, plyCompat] of [['sog', 'inria'], ['ply', 'nope']]) {
+            const r = await api('POST', '/api/convert', { project: PROJECT, input: 'demo-room.ply', format, options: { plyCompat } });
+            assert(r.status === 400, `${format}/${plyCompat} should 400, got ${r.status}`);
+        }
+    });
+
+    await check('filter-harmonics accepts band 4, rejects 5', async () => {
+        const job = await runJob('/api/convert', { input: 'demo-room.ply', format: 'ply', options: { filterHarmonics: 4 } });
+        assert(job.status === 'done' && /-H 4\b/.test(job.command), `cmd: ${job.command}`);
+        const bad = await api('POST', '/api/convert', { project: PROJECT, input: 'demo-room.ply', format: 'ply', options: { filterHarmonics: 5 } });
+        assert(bad.status === 400, `5 should 400, got ${bad.status}`);
     });
 
     await check('SPZ version flag (--spz-version 3; bad version 400)', async () => {
@@ -848,13 +911,15 @@ try {
         assert(status === 400, `expected 400, got ${status}`);
     });
 
-    await check('dofSamples is validated with fStop (0 → 400)', async () => {
-        const bad = await api('POST', '/api/convert', { project: PROJECT, input: 'demo-room.ply', format: 'webp', options: { image: { fStop: 2.8, dofSamples: 0 } } });
-        assert(bad.status === 400, `dofSamples 0 should 400, got ${bad.status}`);
+    await check('WebP blur + projection options are validated (400)', async () => {
+        for (const image of [{ fStop: 2.8, dofSamples: 0 }, { samples: 0 }, { maxSamples: 0 }, { quality: 'ultra' }, { quality: 0.1 }, { projection: 'fisheye' }]) {
+            const bad = await api('POST', '/api/convert', { project: PROJECT, input: 'demo-room.ply', format: 'webp', options: { image } });
+            assert(bad.status === 400, `${JSON.stringify(image)} should 400, got ${bad.status}`);
+        }
     });
 
     // argv only (submit, read, cancel) so CI without a GPU covers it
-    await check('WebP argv: shutter pinned to 1, --dof-samples only with fStop', async () => {
+    await check('WebP argv: blur sampling, legacy counts, orthographic camera', async () => {
         const cmdFor = async (image) => {
             const id = await submitJob('/api/convert', { input: 'demo-room.ply', format: 'webp', options: { image: { resolution: '160x90', ...image } } });
             const { json } = await api('GET', `/api/jobs/${id}`);
@@ -862,12 +927,24 @@ try {
             await waitJob(id);
             return json.command;
         };
-        const blur = await cmdFor({ cameraEnd: '3,1,-2', motionSamples: 2 });
-        assert(/--shutter 1\b/.test(blur), `shutter not pinned to 1: ${blur}`);
-        const dof = await cmdFor({ fStop: 2.8, dofSamples: 4 });
-        assert(/--dof-samples 4\b/.test(dof), `no --dof-samples 4: ${dof}`);
-        const noDof = await cmdFor({ dofSamples: 4 });
-        assert(!/--dof-samples/.test(noDof), `--dof-samples without fStop: ${noDof}`);
+        const cameraEnd = '3,1,-2';
+        // [image, flags that must appear, flags that must not]
+        const cases = [
+            [{ cameraEnd }, ['--shutter 1'], ['--quality', '--samples', '--max-samples']],
+            [{ fStop: 2.8, quality: 'high', maxSamples: 64 }, ['--quality high', '--max-samples 64'], ['--samples']],
+            [{ cameraEnd, samples: 8, quality: 'high', maxSamples: 64 }, ['--samples 8'], ['--quality', '--max-samples']],
+            [{ quality: 'draft', samples: 4, dofSamples: 4 }, [], ['--quality', '--samples']],
+            [{ fStop: 2.8, dofSamples: 4, cameraEnd, motionSamples: 2 }, ['--samples 4'], []],
+            [{ cameraEnd, motionSamples: 2 }, ['--samples 2'], []],
+            [{ projection: 'ortho', orthoHeight: 2, fov: 60, fStop: 2.8, near: -5 }, ['--projection ortho', '--ortho-height 2', '--camera-near -5'], ['--camera-fov', '--f-stop']],
+            [{ projection: 'ortho' }, ['--ortho-height 1.7321'], []],
+            [{ orthoHeight: 2, near: -5, fov: 60 }, ['--camera-fov 60'], ['--ortho-height', '--camera-near -5', '--projection']]
+        ];
+        for (const [image, want, deny] of cases) {
+            const cmd = `${await cmdFor(image)} `;
+            for (const f of want) assert(cmd.includes(` ${f} `), `${JSON.stringify(image)} lacks ${f}: ${cmd}`);
+            for (const f of [...deny, '--dof-samples', '--motion-samples']) assert(!cmd.includes(` ${f} `), `${JSON.stringify(image)} has ${f}: ${cmd}`);
+        }
     });
 
     // ----- WebP image rendering (GPU rasterizer) -----
@@ -878,9 +955,15 @@ try {
             assert(fs.existsSync(path.join(projectDir, 'demo-room.webp')), 'no webp output');
         });
         await check('WebP DoF + motion-blur flags assemble & render', async () => {
-            const job = await runJob('/api/convert', { input: 'demo-room.ply', format: 'webp', options: { image: { resolution: '160x90', fStop: 2.8, focusDistance: 3, dofSamples: 4, cameraEnd: '3,1,-2', shutter: 0.5, motionSamples: 2 } } });
+            const job = await runJob('/api/convert', { input: 'demo-room.ply', format: 'webp', options: { image: { resolution: '160x90', fStop: 2.8, focusDistance: 3, samples: 4, cameraEnd: '3,1,-2', shutter: 0.5 } } });
             assert(job.status === 'done', `job ${job.status}: ${(job.log || '').slice(-200)}`);
-            assert(/--f-stop 2.8/.test(job.command) && /--dof-samples 4\b/.test(job.command) && /--camera-pos-end 3,1,-2/.test(job.command) && /--shutter 0.5\b/.test(job.command) && /--motion-samples 2/.test(job.command), `cmd: ${job.command}`);
+            assert(/--f-stop 2.8/.test(job.command) && / --samples 4\b/.test(job.command) && /--camera-pos-end 3,1,-2/.test(job.command) && /--shutter 0.5\b/.test(job.command), `cmd: ${job.command}`);
+        });
+        await check('WebP adaptive motion blur + orthographic renders', async () => {
+            for (const image of [{ cameraEnd: '3,1,-2', quality: 'draft', maxSamples: 8 }, { projection: 'ortho' }]) {
+                const job = await runJob('/api/convert', { input: 'demo-room.ply', format: 'webp', options: { image: { resolution: '160x90', ...image } } });
+                assert(job.status === 'done', `${JSON.stringify(image)} ${job.status}: ${(job.log || '').slice(-200)}`);
+            }
         });
     } else {
         console.log('  - WebP render skipped (SKIP_GPU)');

@@ -38,8 +38,8 @@
                     Drop splat files anywhere or
                     <button type="button" class="link" id="browse-btn">browse</button>
                     <input type="file" id="file-input" multiple
-                        accept=".ply,.sog,.spz,.splat,.ksplat,.lcc,.lcc2,.json,.mjs" hidden />
-                    <span class="hint">.ply · .compressed.ply · .sog · .spz · .splat · .ksplat · .lcc · .lcc2 · meta.json · .mjs generator</span>
+                        accept=".ply,.sog,.spz,.splat,.ksplat,.lcc,.lcc2,.glb,.csv,.json,.mjs" hidden />
+                    <span class="hint">.ply · .compressed.ply · .sog · .spz · .splat · .ksplat · .lcc · .lcc2 · .glb · .csv · meta.json · .mjs generator</span>
                     <button type="button" class="link" id="add-sample-generator"
                         title="Drop a ready-to-run .mjs generator (gen-grid.mjs) into this project, then run it from the Generate tab with params like width=16,height=16,scale=4 (.mjs generator input + -p/--params)">+ sample generator</button>
                 </div>
@@ -90,7 +90,7 @@
 
             <section class="panel" id="panel-convert">
                 <h2 title="Export a splat to another format using splat-transform">Export</h2>
-                <label class="field" title="Source file — anything splat-transform can read, including formats the viewer can't display (.spz, .splat, .ksplat, .lcc, .lcc2) and .mjs generators (their Generate-tab params apply)">
+                <label class="field" title="Source file — anything splat-transform can read, including formats the viewer can't display (.spz, .splat, .ksplat, .lcc, .lcc2, .glb, .csv) and .mjs generators (their Generate-tab params apply)">
                     <span>Input</span>
                     <select id="convert-input"></select>
                 </label>
@@ -112,21 +112,55 @@
                     </select>
                 </label>
                 <div class="field-row" id="row-sog-encode">
-                    <label class="field half" title="SOG spherical-harmonics compression iterations (-i). More iterations = better quality, slower compression. Default 10">
-                        <span>SH iterations</span>
-                        <input type="number" id="convert-iterations" value="10" min="1" max="100" required />
+                    <label class="field half" title="How the spherical-harmonics colour palette is sized. Auto writes the smallest palette whose visible colour error stays under a target (--sh-color-error): Balanced = 5 levels, Higher fidelity = 2, Smaller file = 10. Auto needs a GPU; CPU encoding and very large scenes use a palette sized by gaussian count instead. Fixed size sets the palette yourself; SOG output only">
+                        <span>SH palette</span>
+                        <select id="convert-sh-palette">
+                            <option value="" selected>Auto — balanced</option>
+                            <option value="fine">Auto — higher fidelity</option>
+                            <option value="small">Auto — smaller file</option>
+                            <option value="fixed">Fixed size</option>
+                        </select>
                     </label>
                     <label class="field half" title="Worker threads for SOG encoding (--max-workers). Higher = faster on many-core machines; 0 = inline/serial. Changes speed, not output. Default 4">
                         <span>Encoder workers</span>
                         <input type="number" id="convert-max-workers" value="4" min="0" max="64" />
                     </label>
                 </div>
+                <div class="field-row hidden" id="row-sog-palette">
+                    <label class="field half" id="field-palette-size" title="Colours in the fixed SH palette (--sh-palette-size). More = better colour, bigger file, slower encode">
+                        <span>Palette size</span>
+                        <select id="convert-palette-size">
+                            <option value="4096">4K colours</option>
+                            <option value="16384">16K colours</option>
+                            <option value="65536" selected>64K colours</option>
+                        </select>
+                    </label>
+                    <label class="field half" title="Palette clustering passes (-i). More = better colour, slower. Used with a fixed palette, when encoding on CPU, and for scenes too large for Auto. Default 10">
+                        <span>SH iterations</span>
+                        <input type="number" id="convert-iterations" value="10" min="1" max="100" required />
+                    </label>
+                </div>
+                <label class="field" id="row-sog-version" title="SOG format to write (--sog-version). Current viewers: SOG v3, which needs PlayCanvas engine 2.24.1 or newer. Older viewers: SOG v2, which drops opacity above 1 (from decimation), blind data and a 4th SH band. HTML viewer output always embeds the current format">
+                    <span>Viewer compatibility</span>
+                    <select id="convert-sog-version">
+                        <option value="" selected>Current viewers</option>
+                        <option value="2">Older viewers (SOG v2)</option>
+                    </select>
+                </label>
                 <label class="check" id="row-sog-effort" title="Spend more time on lossless WebP compression for slightly smaller files (--webp-effort 9). Same quality; encodes several times slower for under 1% smaller output"><input type="checkbox" id="convert-webp-max" /> Maximum compression (slower)</label>
                 <label class="field hidden" id="row-spz-version" title="SPZ container version (--spz-version). 4 is current; use 3 for older consumers">
                     <span>SPZ version</span>
                     <select id="convert-spz-version">
                         <option value="4" selected>4</option>
                         <option value="3">3</option>
+                    </select>
+                </label>
+                <label class="field hidden" id="row-ply-compat" title="Which tools the PLY is written for. Decimation can raise some opacities above 1: Standard keeps them, as PlayCanvas and SuperSplat expect. Clamp opacity (--ply-logit-opacity) limits them to 1 for tools that can't read them. Strict 3DGS layout (--ply-inria) also writes the original INRIA column order for importers such as PostShot and Octane. Clamping can make decimated splats look slightly thinner">
+                    <span>Tool compatibility</span>
+                    <select id="convert-ply-compat">
+                        <option value="" selected>Standard (PlayCanvas, SuperSplat)</option>
+                        <option value="logit">Other tools — clamp opacity</option>
+                        <option value="inria">Strict 3DGS layout (PostShot, Octane)</option>
                     </select>
                 </label>
                 <div class="field-row" id="row-decimate">
@@ -158,14 +192,14 @@
 
                 <div id="convert-actions" title="Encode-time filters applied to the splat before it's written. They run in a fixed pipeline order and don't apply to streamed-LOD bakes.">
                     <div class="group">Filter</div>
-                    <label class="field" title="Strip spherical-harmonic colour bands above this level (-H/--filter-harmonics). Lower = smaller files and flatter, less view-dependent shading. 0 keeps base colour only; 'Keep all' leaves SH untouched.">
+                    <label class="field" title="Strip spherical-harmonic colour bands above this level (-H/--filter-harmonics). Lower = smaller files and flatter, less view-dependent shading. 0 keeps base colour only; 'Keep all' leaves SH untouched (up to 4 bands; Compressed PLY and GLB hold at most 3).">
                         <span>Strip SH bands above</span>
                         <select id="convert-harmonics">
                             <option value="" selected>Keep all</option>
                             <option value="0">0 — base colour only</option>
                             <option value="1">1</option>
                             <option value="2">2</option>
-                            <option value="3">3</option>
+                            <option value="3">3 — drops a 4th band</option>
                         </select>
                     </label>
                     <label class="check" title="Keep only gaussians where a chosen property compares to a value (-V/--filter-value). e.g. opacity > 0.1 drops faint splats."><input type="checkbox" id="filter-value-on" /> Filter by value</label>
@@ -237,15 +271,30 @@
                     <select id="lod-input"></select>
                 </label>
                 <div class="field-row" id="row-lod-encode">
-                    <label class="field half" title="SOG spherical-harmonics compression iterations (-i). More iterations = better quality, slower compression. Default 10">
-                        <span>SH iterations</span>
-                        <input type="number" id="lod-iterations" value="10" min="1" max="100" required />
+                    <label class="field half" title="How the spherical-harmonics colour palette is sized. Auto writes the smallest palette whose visible colour error stays under a target (--sh-color-error): Balanced = 5 levels, Higher fidelity = 2, Smaller file = 10. Auto needs a GPU; CPU encoding and very large scenes use a palette sized by gaussian count instead. Applies to every level">
+                        <span>SH palette</span>
+                        <select id="lod-sh-palette">
+                            <option value="" selected>Auto — balanced</option>
+                            <option value="fine">Auto — higher fidelity</option>
+                            <option value="small">Auto — smaller file</option>
+                        </select>
                     </label>
                     <label class="field half" title="Worker threads for SOG encoding (--max-workers). Higher = faster on many-core machines; 0 = inline/serial. Changes speed, not output. Default 4">
                         <span>Encoder workers</span>
                         <input type="number" id="lod-max-workers" value="4" min="0" max="64" />
                     </label>
                 </div>
+                <label class="field hidden" id="row-lod-iterations" title="Palette clustering passes (-i). More = better colour, slower. Used when encoding on CPU, and for scenes too large for an Auto palette. Default 10">
+                    <span>SH iterations</span>
+                    <input type="number" id="lod-iterations" value="10" min="1" max="100" required />
+                </label>
+                <label class="field" id="row-lod-sog-version" title="SOG format to write (--sog-version). Current viewers: SOG v3, which needs PlayCanvas engine 2.24.1 or newer. Older viewers: SOG v2, which drops opacity above 1 (from decimation), blind data and a 4th SH band. Applies to every level">
+                    <span>Viewer compatibility</span>
+                    <select id="lod-sog-version">
+                        <option value="" selected>Current viewers</option>
+                        <option value="2">Older viewers (SOG v2)</option>
+                    </select>
+                </label>
                 <label class="check" id="row-lod-effort" title="Spend more time on lossless WebP compression for slightly smaller files (--webp-effort 9). Same quality; encodes several times slower for under 1% smaller output"><input type="checkbox" id="lod-webp-max" /> Maximum compression (slower)</label>
                 <label class="field" id="row-lod-mode" title="Where the detail levels come from: decimate the single input automatically, or combine files you already have (e.g. exports at different gaussian counts) as explicit levels">
                     <span>LOD source</span>
@@ -333,27 +382,31 @@
                     </div>
                 </div>
                 <div class="field-row">
-                    <label class="field half" title="Vertical field of view in degrees (--camera-fov). Pinhole only"><span>FOV°</span><input type="number" id="webp-fov" value="60" min="1" max="179" /></label>
+                    <label class="field half" id="row-webp-fov" title="Vertical field of view in degrees (--camera-fov). Perspective only"><span>FOV°</span><input type="number" id="webp-fov" value="60" min="1" max="179" /></label>
+                    <label class="field half hidden" id="row-webp-orthoheight" title="Half the image height in world units (--ortho-height), like Ortho Height in the PlayCanvas editor. Empty = auto: frames the look-at point the way the perspective FOV would"><span>Ortho height</span><input type="number" id="webp-orthoheight" step="any" min="0.001" placeholder="auto" /></label>
                     <label class="field half" title="Output resolution WxH (--resolution)"><span>Resolution</span><input type="text" id="webp-resolution" value="1280x720" /></label>
                 </div>
                 <div class="field-row">
-                    <label class="field half" title="--projection. equirect renders a 360°×180° panorama (FOV ignored, resolution forced 2:1)"><span>Projection</span>
-                        <select id="webp-projection"><option value="pinhole" selected>Pinhole</option><option value="equirect">Equirect 360°</option></select>
+                    <label class="field half" title="Camera projection (--projection). Perspective is a normal lens. Orthographic keeps parallel lines parallel, for plans and elevations; no depth of field. Equirect 360° renders a full panorama from the camera position (no FOV; resolution must be 2:1)"><span>Projection</span>
+                        <select id="webp-projection"><option value="pinhole" selected>Perspective</option><option value="ortho">Orthographic</option><option value="equirect">Equirect 360°</option></select>
                     </label>
                     <label class="field half" title="Background colour r,g,b in 0..1 (--background)"><span>Background</span><input type="text" id="webp-background" value="0,0,0" /></label>
                 </div>
-                <div class="group">Depth of field <em>— pinhole only</em></div>
+                <div id="webp-dof-rows">
+                <div class="group">Depth of field</div>
                 <div class="field-row">
                     <label class="field half" title="Aperture f-stop (--f-stop). Smaller = more blur. Empty = no defocus"><span>f-stop</span><input type="number" id="webp-fstop" step="0.1" min="0.5" placeholder="off" /></label>
                     <label class="field half" title="Focus plane distance in world units (--focus-distance). Empty = distance to look-at"><span>Focus dist</span><input type="number" id="webp-focus" step="0.1" min="0.001" placeholder="look-at" /></label>
                 </div>
-                <label class="field" id="row-webp-dofsamples" title="Aperture samples per image for depth of field (--dof-samples). More = smoother bokeh, proportionally slower. With motion blur the cost multiplies: DoF samples × motion samples renders per image. Only used when f-stop is set"><span>Blur quality</span>
-                    <select id="webp-dofsamples"><option value="8">Draft (8)</option><option value="" selected>Standard (32)</option><option value="128">High (128)</option></select></label>
+                </div>
                 <div class="group">Motion blur</div>
                 <label class="field" title="End camera position (--camera-pos-end) enables motion blur. Empty = none"><span>End camera (x,y,z)</span><input type="text" id="webp-cameraend" placeholder="off — e.g. 3,1,-2" /></label>
-                <div class="field-row">
-                    <label class="field half" title="Shutter fraction 0..1 (--shutter). 1 = blur across the whole move (Splat Studio default), 0.5 = 180° film look (the CLI's own default)"><span>Shutter</span><input type="number" id="webp-shutter" value="1" step="0.1" min="0" max="1" /></label>
-                    <label class="field half" title="Sub-frames accumulated (--motion-samples). Cost is N× a render"><span>Samples</span><input type="number" id="webp-motionsamples" value="16" min="1" max="256" /></label>
+                <label class="field" title="Shutter fraction 0..1 (--shutter). 1 = blur across the whole move (Splat Studio default), 0.5 = 180° film look (the CLI's own default)"><span>Shutter</span><input type="number" id="webp-shutter" value="1" step="0.1" min="0" max="1" /></label>
+                <div class="field-row hidden" id="row-webp-blurquality">
+                    <label class="field half" title="How smooth depth of field and motion blur come out (--quality). Draft, Standard and High keep rendering samples until the noise is low enough, so light blur finishes early. Exact count renders a fixed number (--samples), giving the same image every run"><span>Blur quality</span>
+                        <select id="webp-quality"><option value="draft">Draft</option><option value="" selected>Standard</option><option value="high">High</option><option value="exact">Exact count</option></select></label>
+                    <label class="field half" id="row-webp-maxsamples" title="Most samples one image may render (--max-samples). Each sample is a full render, so lower this to cap render time. Empty = 512"><span>Max samples</span><input type="number" id="webp-maxsamples" min="1" max="4096" step="1" placeholder="512" /></label>
+                    <label class="field half hidden" id="row-webp-samples" title="Samples per image (--samples). Each sample is a full render and covers both depth of field and motion blur"><span>Samples</span><input type="number" id="webp-samples" value="32" min="1" max="4096" step="1" required /></label>
                 </div>
                 <label class="field" id="row-render-device" title="GPU adapter for GPU operations (-g, listed by --list-gpus). The render needs a GPU rasterizer; 'Auto' picks the default">
                     <span>Device</span>

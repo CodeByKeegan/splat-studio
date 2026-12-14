@@ -9,6 +9,10 @@ import { headless, SAFE } from './_wrap.mjs';
 const MC_VERTEX_CAP = 16_777_216;
 
 // ---- shared schema pieces ----
+const shColorError = z.number().min(0.25).max(50).optional()
+    .describe('Automatic SH palette target (--sh-color-error): visible colour error allowed, in 8-bit levels; the smallest palette meeting it is written. Default 5; 2 = higher fidelity, 10 = smaller file. Needs a GPU; ignored on CPU and for scenes too large for the GPU palette search (roughly 10M+ gaussians with 3 SH bands).');
+const sogVersion = z.union([z.literal(2), z.literal(3)]).optional()
+    .describe('SOG format to write (--sog-version). Default 3 (needs PlayCanvas engine >= 2.24.1). 2 = for older viewers; drops opacity above 1, blind data and a 4th SH band. HTML output always embeds 3.');
 const vec3 = z.array(z.number()).length(3);
 const device = z
     .union([z.enum(['cpu', 'auto']), z.number().int().min(0).max(64)])
@@ -44,17 +48,21 @@ export function register(server) {
         annotations: SAFE,
         inputSchema: {
             project: z.string(),
-            input: z.string().describe('Project-relative source path (or a .mjs generator).'),
+            input: z.string().describe('Project-relative source path: any splat-transform input incl. .glb/.csv splat data, or a .mjs generator. Not a *.collision.glb / voxel output.'),
             format: z.enum(['ply', 'compressed-ply', 'sog', 'sog-unbundled', 'spz', 'glb', 'csv', 'html']),
             device: device.optional(),
-            iterations: z.number().int().min(1).max(100).optional().describe('SOG SH-compression iterations (sog/sog-unbundled/html), default 10.'),
+            iterations: z.number().int().min(1).max(100).optional().describe('SH palette clustering passes (-i), default 10. Only used with shPaletteSize, on CPU, or for scenes too large for the automatic palette.'),
+            shColorError,
+            shPaletteSize: z.number().int().min(1).max(262144).optional().describe('Fixed SH palette size (--sh-palette-size); sog/sog-unbundled only, max 65536 with sogVersion 2. Exclusive with shColorError.'),
+            sogVersion,
+            plyCompat: z.enum(['logit', 'inria']).optional().describe('ply output only. "logit" (--ply-logit-opacity) clamps opacity to 1 for tools that cannot read opacity_linear; "inria" (--ply-inria) also writes the original 3DGS column layout for strict importers (PostShot, Octane). Omit = standard (keeps decimation-boosted opacity).'),
             maxWorkers: z.number().int().min(0).max(64).optional().describe('SOG encoder worker threads (default 4; 0 = inline).'),
             webpEffort: z.number().int().min(0).max(9).optional().describe('Lossless WebP effort 0-9 for SOG/HTML/LOD textures (--webp-effort). Omit for the CLI default; 9 = under 1% smaller, several times slower.'),
             spzVersion: z.union([z.literal(3), z.literal(4)]).optional().describe('SPZ version (default 4).'),
             scale: z.number().positive().optional().describe('Uniform scale -s (> 0).'),
             translate: vec3.optional().describe('Translate -t [x,y,z] (CLI space).'),
             rotate: vec3.optional().describe('Rotate -r [x,y,z] Euler degrees.'),
-            filterHarmonics: z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(3)]).optional().describe('Strip SH above band N (-H).'),
+            filterHarmonics: z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(3), z.literal(4)]).optional().describe('Strip SH above band N (-H, 0-4).'),
             filterValue: filterValue.optional(),
             filterFloaters: filterFloaters.optional(),
             filterBox: filterBox.optional(),
@@ -92,7 +100,9 @@ export function register(server) {
             lodChunkExtent: z.number().int().min(1).max(1000).optional().describe('approx chunk size in meters (--lod-chunk-extent, default 16).'),
             lodChunkMin: z.number().int().min(0).max(8192).optional().describe('K splats below which wide nodes stop splitting (--lod-chunk-min, default 8; 0 = split to the extent limit).'),
             lodFileCount: z.union([z.number().int().min(1).max(65536), z.array(z.number().int().min(1).max(65536)).min(1).max(8)]).optional().describe('K splats per streamed file (--lod-file-count); array = per level from finest, last value repeats. Default = lodChunkCount.'),
-            iterations: z.number().int().min(1).max(100).optional(),
+            iterations: z.number().int().min(1).max(100).optional().describe('SH palette clustering passes (-i), default 10. Only used on CPU or for scenes too large for the automatic palette.'),
+            shColorError,
+            sogVersion,
             maxWorkers: z.number().int().min(0).max(64).optional(),
             webpEffort: z.number().int().min(0).max(9).optional().describe('Lossless WebP effort 0-9 for SOG/HTML/LOD textures (--webp-effort). Omit for the CLI default; 9 = under 1% smaller, several times slower.'),
             device: device.optional()
@@ -119,33 +129,42 @@ export function register(server) {
             device: device.optional(),
             image: z
                 .object({
-                    projection: z.enum(['perspective', 'equirect']).optional().describe('default perspective. equirect REJECTS fov/fStop/focusDistance/sensorSize/dofSamples (omit them) and requires a 2:1 resolution (width = 2 × height; default 2048x1024).'),
+                    projection: z.enum(['perspective', 'ortho', 'equirect']).optional().describe('default perspective. ortho = orthographic, framed by orthoHeight; REJECTS fov/fStop/focusDistance/sensorSize. equirect REJECTS the same fields (omit them) and requires a 2:1 resolution (width = 2 × height; default 2048x1024).'),
                     camera: z.string().optional().describe('eye "x,y,z" (CLI space; default "2,1,-2").'),
                     lookAt: z.string().optional().describe('target "x,y,z" (default "0,0,0").'),
                     up: z.string().optional().describe('up "x,y,z" (default "0,1,0").'),
                     fov: z.number().min(1).max(179).optional().describe('field of view (perspective only, default 60).'),
                     resolution: z.string().regex(/^\d{2,5}x\d{2,5}$/).optional().describe('"WxH" e.g. 1920x1080.'),
-                    near: z.number().min(0.0001).max(1000).optional(),
+                    orthoHeight: z.number().min(0.001).max(100000).optional().describe('ortho only: half the image height in world units (--ortho-height). Default: frames the look-at point like a 60° perspective FOV.'),
+                    near: z.number().min(-100000).max(100000).optional().describe('near clip distance (default 0.2). Must be > 0 except with ortho, where a negative value keeps what is behind the camera.'),
                     background: z.string().optional().describe('"r,g,b".'),
                     fStop: z.number().min(0.5).max(64).optional().describe('DoF aperture (pinhole only, default 2.8).'),
                     focusDistance: z.number().min(0.001).max(10000).optional(),
                     sensorSize: z.number().min(0.0001).max(1000).optional(),
-                    dofSamples: z.number().int().min(1).max(512).optional().describe('DoF aperture samples (--dof-samples, default 32). Only with fStop. Cost multiplies with motionSamples.'),
                     cameraEnd: z.string().optional().describe('motion-blur end eye "x,y,z" (enables motion blur).'),
                     lookAtEnd: z.string().optional(),
                     upEnd: z.string().optional(),
                     shutter: z.number().min(0).max(1).optional().describe('exposure fraction of the move 0..1 (default 1; 0.5 = 180°). Only with cameraEnd.'),
-                    motionSamples: z.number().int().min(1).max(256).optional().describe('motion-blur sub-frames (default 16). With fStop, total renders = motionSamples × dofSamples.')
+                    quality: z.union([z.enum(['draft', 'normal', 'high']), z.number().min(0.25).max(64)]).optional().describe('DoF / motion-blur smoothness (--quality, default normal): renders samples until the noise is low enough. A number = target pixel error in 8-bit levels.'),
+                    samples: z.number().int().min(1).max(4096).optional().describe('exact samples per blurred image (--samples), each a full render; same output every run. Overrides quality/maxSamples.'),
+                    maxSamples: z.number().int().min(1).max(4096).optional().describe('most samples an adaptive (quality) render may use (--max-samples, default 512).'),
+                    dofSamples: z.number().int().min(1).max(512).optional().describe('DEPRECATED — use samples or quality. Mapped to samples (the larger of dofSamples and motionSamples).'),
+                    motionSamples: z.number().int().min(1).max(256).optional().describe('DEPRECATED — use samples or quality. Mapped to samples.')
                 })
                 .optional()
         }
     }, headless(async ({ project, input, device: dev, image }) => {
         const img = image ?? {};
-        if (img.projection === 'equirect') {
-            // enforce what the description promises: no pinhole-only params, 2:1 resolution
+        const ortho = img.projection === 'ortho';
+        // enforce what the descriptions promise
+        if (ortho || img.projection === 'equirect') {
             for (const k of ['fov', 'fStop', 'focusDistance', 'sensorSize', 'dofSamples']) {
-                if (img[k] != null) throw new Error(`equirect rejects ${k} — omit it`);
+                if (img[k] != null) throw new Error(`${img.projection} rejects ${k} — omit it`);
             }
+        }
+        if (!ortho && img.orthoHeight != null) throw new Error('orthoHeight needs projection "ortho"');
+        if (!ortho && img.near != null && img.near < 0.0001) throw new Error('near must be at least 0.0001 unless projection is "ortho"');
+        if (img.projection === 'equirect') {
             const r = img.resolution ?? '2048x1024';
             const [w, h] = r.split('x').map(Number);
             if (w !== 2 * h) throw new Error(`equirect needs a 2:1 resolution (width = 2 × height), got ${r}`);
@@ -206,7 +225,7 @@ export function register(server) {
     server.registerTool('trim_region', {
         title: 'Trim region (carve / crop)',
         description:
-            'Remove (carve) or keep-only (crop) the gaussians inside a box and/or sphere, writing a new trimmed .ply. Works on any single-file splat (.ply/.sog/.spz/.splat/.ksplat/.lcc; non-PLY are decompressed first). box/sphere are the SPLAT frame (viewer [x,y,z] -> [x,-y,-z]). Returns {jobId}.',
+            'Remove (carve) or keep-only (crop) the gaussians inside a box and/or sphere, writing a new trimmed .ply. Works on any single-file splat (.ply/.sog/.spz/.splat/.ksplat/.lcc/.glb/.csv; non-PLY are decompressed first). box/sphere are the SPLAT frame (viewer [x,y,z] -> [x,-y,-z]). Returns {jobId}.',
         annotations: SAFE,
         inputSchema: {
             project: z.string(),

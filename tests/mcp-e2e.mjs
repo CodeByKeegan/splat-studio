@@ -171,13 +171,42 @@ try {
     });
 
     // argv only: cancelled before it needs a GPU
-    await check('render_image carries dofSamples through to --dof-samples', async () => {
-        const j = data(await call('render_image', { project: 'Demo', input: 'demo-room.ply', image: { fStop: 2.8, dofSamples: 4, resolution: '160x90' } }));
-        assert(j.jobId, `no jobId: ${JSON.stringify(j)}`);
-        const full = data(await call('jobs', { action: 'get', id: j.jobId }));
-        await call('jobs', { action: 'cancel', id: j.jobId });
-        await call('jobs', { action: 'wait', id: j.jobId, timeout_ms: 60000 });
-        assert(full.command?.includes('--dof-samples 4'), `no --dof-samples 4 in cmd: ${full.command}`);
+    await check('render_image carries sampling + ortho options through (incl. deprecated dofSamples)', async () => {
+        for (const [image, want] of [
+            [{ fStop: 2.8, quality: 'draft', maxSamples: 64 }, '--quality draft --max-samples 64'],
+            [{ fStop: 2.8, samples: 4 }, '--samples 4'],
+            [{ fStop: 2.8, dofSamples: 4 }, '--samples 4'],
+            [{ projection: 'ortho', orthoHeight: 1.5 }, '--projection ortho --ortho-height 1.5']
+        ]) {
+            const j = data(await call('render_image', { project: 'Demo', input: 'demo-room.ply', image: { ...image, resolution: '160x90' } }));
+            assert(j.jobId, `no jobId: ${JSON.stringify(j)}`);
+            const full = data(await call('jobs', { action: 'get', id: j.jobId }));
+            await call('jobs', { action: 'cancel', id: j.jobId });
+            await call('jobs', { action: 'wait', id: j.jobId, timeout_ms: 60000 });
+            assert(full.command?.includes(` ${want} `), `no ${want} in cmd: ${full.command}`);
+        }
+    });
+
+    await check('render_image rejects options the projection cannot use (bad-input)', async () => {
+        for (const image of [{ projection: 'ortho', fov: 50 }, { projection: 'ortho', fStop: 2.8 }, { orthoHeight: 2 }, { near: -1 }]) {
+            const r = await call('render_image', { project: 'Demo', input: 'demo-room.ply', image });
+            assert(r.isError && data(r).error === 'bad-input', `${JSON.stringify(image)} should be bad-input: ${text(r)}`);
+        }
+    });
+
+    await check('convert + build_lod carry the SOG/PLY format options through', async () => {
+        for (const [tool, args, want] of [
+            ['convert', { format: 'sog', sogVersion: 2, shPaletteSize: 4096, iterations: 5 }, ['--sog-version 2', '--sh-palette-size 4096', '-i 5']],
+            ['convert', { format: 'ply', plyCompat: 'inria' }, ['--ply-inria']],
+            ['build_lod', { mode: 'decimate', lodLevels: 1, sogVersion: 2, shColorError: 10 }, ['--sog-version 2', '--sh-color-error 10']]
+        ]) {
+            const j = data(await call(tool, { project: 'Demo', input: 'demo-room.ply', device: 'cpu', ...args }));
+            assert(j.jobId, `no jobId: ${JSON.stringify(j)}`);
+            const w = data(await call('jobs', { action: 'wait', id: j.jobId, timeout_ms: 120000 }));
+            assert(w.status === 'done', `${tool} job: ${JSON.stringify(w).slice(0, 160)}`);
+            const full = data(await call('jobs', { action: 'get', id: j.jobId }));
+            for (const f of want) assert(full.command?.includes(` ${f} `), `no ${f} in cmd: ${full.command}`);
+        }
     });
 
     await check('render_image equirect rejects a non-2:1 resolution as bad-input', async () => {

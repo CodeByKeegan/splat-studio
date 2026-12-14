@@ -24,7 +24,7 @@ After every job-starting call: `jobs(action:"wait", id, timeout_ms)` → on `don
   On `{refused:true}`: raise voxelSize or crop via filterBox/filterSphere; `overridePreflight:true`
   only with user buy-in.
 - **"A beauty shot"** → `render_image` with CLI-space `"x,y,z"` camera strings; DoF via
-  `fStop`+`focusDistance` (+ `dofSamples`, default 32; each sample is a full render). Frame it first *(editor)*: `render_pose(action:"set")` +
+  `fStop`+`focusDistance` (+ `quality:"draft"|"high"` or an exact `samples`; each sample is a full render). Frame it first *(editor)*: `render_pose(action:"set")` +
   `viewport_screenshot(max_width:800)`.
 - **"Wrong size / wrong origin"** *(editor)* → measure/origin recipes below.
 - **"Share with a non-technical person"** → `convert(format:"html")` (single self-contained file).
@@ -53,9 +53,12 @@ backdrop (LOD −1); ≥1 non-env level required; `input` is LOD 0.
 resolution:"4096x2048"})` — 2:1 aspect REQUIRED (else the CLI errors); OMIT fov/DoF
 options (rejected, not ignored). Result can feed `set_view_option(option:"skybox", value:<file>)`.
 
-**Motion blur:** add `cameraEnd`/`lookAtEnd` + `shutter:0.5, motionSamples:64` to a normal
-render (`shutter` defaults to 1). With DoF on too, cost = `motionSamples` × `dofSamples`
-renders. Keep the move 10–20 cm.
+**Plan / elevation:** `projection:"ortho"` + `orthoHeight` (half the image height; omit = auto-fit);
+also rejects fov/DoF.
+
+**Motion blur:** add `cameraEnd`/`lookAtEnd` + `shutter:0.5, quality:"high"` to a normal
+render (`shutter` defaults to 1). One sample covers DoF and motion blur;
+`maxSamples` (default 512) caps the cost. Keep the move 10–20 cm.
 
 **Scale to real (editor):** `load_into_viewport` → `panel(open, "panel-edit")` →
 `measure(action:"measure", points:[[A],[B]])` on a known span (passing points turns measure

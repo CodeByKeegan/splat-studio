@@ -6,7 +6,7 @@ export interface FileEntry {
     name: string;
     size: number;
     mtime: number;
-    kind: 'splat' | 'lod' | 'voxel' | 'collision' | 'glb' | 'export' | 'generator' | 'other';
+    kind: 'splat' | 'lod' | 'voxel' | 'collision' | 'export' | 'generator' | 'other';
     viewable: ViewKind | null;
     /** gaussian count from a cheap header/metadata read; absent when unknown */
     gaussians?: number;
@@ -40,6 +40,8 @@ export interface LodBuildMeta {
         iterations?: number;
         maxWorkers?: number;
         webpEffort?: number;
+        sogVersion?: 2 | 3;
+        shColorError?: number;
         device?: string | number;
         chunkCount?: number;
         chunkExtent?: number;
@@ -93,23 +95,35 @@ export interface ImageOptions {
     resolution?: string;    // "WxH"
     near?: number;
     background?: string;    // "r,g,b" in 0..1
-    projection?: 'pinhole' | 'equirect';
+    projection?: 'pinhole' | 'ortho' | 'equirect';
+    orthoHeight?: number;   // ortho: half the image height in world units; omitted = auto-fit
     fStop?: number;         // DoF (pinhole only)
     focusDistance?: number;
-    dofSamples?: number;    // DoF aperture samples (--dof-samples), CLI default 32
     sensorSize?: number;
     cameraEnd?: string;     // motion blur
     lookAtEnd?: string;
     upEnd?: string;
     shutter?: number;
-    motionSamples?: number;
+    // sampling shared by DoF and motion blur
+    quality?: 'draft' | 'normal' | 'high' | number; // adaptive (--quality)
+    samples?: number;       // exact count (--samples); overrides quality/maxSamples
+    maxSamples?: number;    // adaptive cap (--max-samples)
 }
 
 export interface ConvertRequest {
     input: string;
     format: string;
     options: {
+        /** SH palette clustering passes (-i): fixed palette or CPU encoding */
         iterations?: number;
+        /** SH palette colour-error target in 8-bit levels (--sh-color-error) */
+        shColorError?: number;
+        /** fixed SH palette size (--sh-palette-size), SOG output only */
+        shPaletteSize?: number;
+        /** SOG format to write (--sog-version); omitted = current */
+        sogVersion?: 2 | 3;
+        /** PLY output layout for other tools (--ply-logit-opacity / --ply-inria) */
+        plyCompat?: 'logit' | 'inria';
         /** SOG encoder worker threads (--max-workers); 0 = inline/serial */
         maxWorkers?: number;
         /** lossless WebP effort 0-9 (--webp-effort); omitted = CLI default */
@@ -134,7 +148,7 @@ export interface ConvertRequest {
         translate?: [number, number, number];
         rotate?: [number, number, number];
         scale?: number;
-        filterHarmonics?: string; // '' | '0' | '1' | '2' | '3'
+        filterHarmonics?: string; // '' | '0' | '1' | '2' | '3' | '4'
         filterBox?: string[]; // 6 raw values [minX,minY,minZ,maxX,maxY,maxZ]; blank = unbounded
         filterSphere?: [number, number, number, number]; // [x,y,z,radius]
         filterValue?: { column: string; comparator: string; value: number };

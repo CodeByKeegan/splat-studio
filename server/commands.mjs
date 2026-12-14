@@ -154,6 +154,47 @@ const intOrUndef = (v, label, min, max) => {
     return n;
 };
 
+// SOG palette + format options shared by SOG, HTML and LOD output
+const pushSogOptions = (args, options, format) => {
+    let sogVersion, shColorError;
+    if (options.sogVersion != null && options.sogVersion !== '') {
+        sogVersion = Number(options.sogVersion);
+        if (sogVersion !== 2 && sogVersion !== 3) throw new Error(`Invalid SOG version: ${options.sogVersion} (use 2 or 3)`);
+        if (format === 'html' && sogVersion === 2) throw new Error('HTML viewer output always embeds the current SOG format — choose SOG output for legacy v2');
+        if (format !== 'html') args.push('--sog-version', String(sogVersion));
+    }
+    if (options.shColorError != null && options.shColorError !== '') {
+        shColorError = Number(options.shColorError);
+        if (!Number.isFinite(shColorError) || shColorError < 0.25 || shColorError > 50) throw new Error(`Invalid SH colour error: ${options.shColorError} (0.25-50 levels)`);
+        args.push('--sh-color-error', String(shColorError));
+    }
+    const paletteSize = intOrUndef(options.shPaletteSize, 'SH palette size', 1, sogVersion === 2 ? 65536 : 262144);
+    if (paletteSize != null) {
+        // the HTML and LOD writers ignore a fixed size
+        if (format !== 'sog' && format !== 'sog-unbundled') throw new Error('A fixed SH palette size applies to SOG output only — HTML and streamed LOD size the palette by colour error');
+        if (shColorError != null) throw new Error('Use either shColorError (automatic) or shPaletteSize (fixed), not both');
+        args.push('--sh-palette-size', String(paletteSize));
+    }
+    return { sogVersion, shColorError };
+};
+
+// --quality: a preset or a target pixel error in 8-bit levels
+const qualityArg = (v) => {
+    if (v == null || v === '') return undefined;
+    if (['draft', 'normal', 'high'].includes(v)) return v;
+    const n = Number(v);
+    if (!Number.isFinite(n) || n < 0.25 || n > 64) throw new Error(`Invalid quality: ${v} (draft, normal, high, or a pixel error 0.25-64)`);
+    return String(n);
+};
+
+// half image height that frames the look-at plane like the given FOV
+// (mirrored by autoOrthoHeight in client/src/render-panel.ts)
+const autoOrthoHeight = (camera, lookAt, fov) => {
+    const a = camera.split(',').map(Number), b = lookAt.split(',').map(Number);
+    const dist = Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+    return Math.max(dist * Math.tan(fov * Math.PI / 360), 0.001);
+};
+
 // --lod-file-count: K splats per file, per level from finest (last repeats)
 const lodFileCountArg = (v) => {
     if (v == null || v === '') return undefined;
@@ -236,7 +277,7 @@ const pushConvertActions = (args, options, workspaceDir) => {
 
     if (options.filterHarmonics != null && options.filterHarmonics !== '') {
         const h = Number(options.filterHarmonics);
-        if (![0, 1, 2, 3].includes(h)) throw new Error(`Invalid filter-harmonics value: ${options.filterHarmonics} (must be 0-3)`);
+        if (![0, 1, 2, 3, 4].includes(h)) throw new Error(`Invalid filter-harmonics value: ${options.filterHarmonics} (must be 0-4)`);
         args.push('-H', String(h));
     }
 
@@ -399,8 +440,9 @@ export const buildConvertCommand = ({ input, format, options = {}, workspaceDir 
     const args = [cliPath, '--no-tty', '-w'];
     if (options.verbose) args.push('--verbose', '--memory'); // diagnostics
     const device = pushDeviceFlag(args, options);
-    let iterations, maxWorkers, webpEffort;
+    let iterations, maxWorkers, webpEffort, sogVersion, shColorError;
     if (format === 'sog' || format === 'sog-unbundled' || format === 'html' || format === 'lod') {
+        // used by fixed palettes and by CPU encoding
         iterations = Math.round(num(options.iterations, 10, 1, 100));
         args.push('-i', String(iterations));
         // SOG encoder worker threads (--max-workers); 0 = inline/serial
@@ -410,6 +452,12 @@ export const buildConvertCommand = ({ input, format, options = {}, workspaceDir 
         }
         webpEffort = intOrUndef(options.webpEffort, 'WebP effort', 0, 9);
         if (webpEffort != null) args.push('--webp-effort', String(webpEffort));
+        ({ sogVersion, shColorError } = pushSogOptions(args, options, format));
+    }
+    if (options.plyCompat != null && options.plyCompat !== '') {
+        if (options.plyCompat !== 'logit' && options.plyCompat !== 'inria') throw new Error(`Invalid PLY compatibility: ${options.plyCompat} (use "logit" or "inria")`);
+        if (format !== 'ply') throw new Error('PLY compatibility applies to PLY output only');
+        args.push(options.plyCompat === 'inria' ? '--ply-inria' : '--ply-logit-opacity');
     }
     if (format === 'html') {
         if (options.unbundled) args.push('--unbundled'); // separate files instead of one .html
@@ -440,7 +488,7 @@ export const buildConvertCommand = ({ input, format, options = {}, workspaceDir 
         if (fileCount) args.push('--lod-file-count', fileCount.join(','));
         const lodDir = output.split('/')[0];
         // build recipe skeleton — gaussians/createdAt/generator fill in at write time
-        const settings = { iterations, maxWorkers, webpEffort, device, chunkCount, chunkExtent, chunkMin, fileCount, filterNaN: !!options.filterNaN };
+        const settings = { iterations, maxWorkers, webpEffort, sogVersion, shColorError, device, chunkCount, chunkExtent, chunkMin, fileCount, filterNaN: !!options.filterNaN };
         const buildMetaName = `${lodDir}/build-meta.json`;
 
         const rawFiles = Array.isArray(options.lodFiles) ? options.lodFiles : null;
@@ -490,25 +538,36 @@ export const buildConvertCommand = ({ input, format, options = {}, workspaceDir 
     // WebP image render: camera + projection + DoF + motion blur, before output
     if (format === 'webp') {
         const img = options.image ?? {};
-        const equirect = img.projection === 'equirect';
-        if (equirect) args.push('--projection', 'equirect');
-        args.push('--camera-pos', csv(img.camera ?? '2,1,-2', 'camera', 3));
-        args.push('--camera-target', csv(img.lookAt ?? '0,0,0', 'look-at', 3));
+        const projection = img.projection || 'pinhole';
+        if (!['pinhole', 'perspective', 'ortho', 'equirect'].includes(projection)) throw new Error(`Invalid projection: ${projection} (use perspective, ortho or equirect)`);
+        const ortho = projection === 'ortho';
+        const pinhole = projection === 'pinhole' || projection === 'perspective';
+        const camera = csv(img.camera ?? '2,1,-2', 'camera', 3);
+        const lookAt = csv(img.lookAt ?? '0,0,0', 'look-at', 3);
+        if (!pinhole) args.push('--projection', projection);
+        if (ortho) {
+            const height = img.orthoHeight == null || img.orthoHeight === ''
+                ? autoOrthoHeight(camera, lookAt, num(img.fov || undefined, 60, 1, 179))
+                : num(img.orthoHeight, 1, 0.001, 100000);
+            args.push('--ortho-height', String(Number(height.toFixed(4))));
+        }
+        args.push('--camera-pos', camera);
+        args.push('--camera-target', lookAt);
         args.push('--camera-up', csv(img.up ?? '0,1,0', 'up', 3));
-        if (!equirect && img.fov) args.push('--camera-fov', String(num(img.fov, 60, 1, 179)));
+        if (pinhole && img.fov) args.push('--camera-fov', String(num(img.fov, 60, 1, 179)));
         if (img.resolution) {
             const r = String(img.resolution).trim().toLowerCase();
             if (!/^\d{2,5}x\d{2,5}$/.test(r)) throw new Error(`Invalid resolution: ${r} (use WxH like 1920x1080)`);
             args.push('--resolution', r);
         }
-        if (img.near) args.push('--camera-near', String(num(img.near, 0.2, 0.0001, 1000)));
+        if (ortho && img.near != null && img.near !== '') args.push('--camera-near', String(num(img.near, 0.2, -100000, 100000))); // may be negative
+        else if (img.near) args.push('--camera-near', String(num(img.near, 0.2, 0.0001, 1000)));
         if (img.background) args.push('--background', csv(img.background, 'background', 3));
-        if (!equirect && img.fStop) { // depth of field (pinhole only)
+        const dof = pinhole && !!img.fStop;
+        if (dof) { // depth of field (pinhole only)
             args.push('--f-stop', String(num(img.fStop, 2.8, 0.5, 64)));
             if (img.focusDistance) args.push('--focus-distance', String(num(img.focusDistance, 1, 0.001, 10000)));
             if (img.sensorSize) args.push('--sensor-size', String(num(img.sensorSize, 0.024, 0.0001, 1000)));
-            const dof = intOrUndef(img.dofSamples, 'DoF samples', 1, 512);
-            if (dof != null) args.push('--dof-samples', String(dof));
         }
         if (img.cameraEnd) { // camera motion blur
             args.push('--camera-pos-end', csv(img.cameraEnd, 'camera-end', 3));
@@ -516,7 +575,24 @@ export const buildConvertCommand = ({ input, format, options = {}, workspaceDir 
             if (img.upEnd) args.push('--camera-up-end', csv(img.upEnd, 'up-end', 3));
             // pinned to 1 (the CLI default is 0.5)
             args.push('--shutter', String(num(img.shutter === '' ? undefined : img.shutter, 1, 0, 1)));
-            if (img.motionSamples) args.push('--motion-samples', String(Math.round(num(img.motionSamples, 16, 1, 256))));
+        }
+        const quality = qualityArg(img.quality);
+        const samples = intOrUndef(img.samples, 'samples', 1, 4096);
+        const maxSamples = intOrUndef(img.maxSamples, 'max samples', 1, 4096);
+        // dofSamples / motionSamples: older per-effect counts, mapped to one exact count
+        const legacy = Math.max(
+            dof ? intOrUndef(img.dofSamples, 'DoF samples', 1, 512) ?? 0 : 0,
+            img.cameraEnd && img.motionSamples ? Math.round(num(img.motionSamples, 16, 1, 256)) : 0
+        );
+        if (dof || img.cameraEnd) {
+            // an explicit new-style option beats a legacy count
+            const exact = samples ?? (quality == null && maxSamples == null && legacy ? legacy : undefined);
+            if (exact != null) {
+                args.push('--samples', String(exact));
+            } else {
+                if (quality != null) args.push('--quality', quality);
+                if (maxSamples != null) args.push('--max-samples', String(maxSamples));
+            }
         }
     }
     args.push(output);
@@ -604,11 +680,11 @@ const viewableOutputs = (names) => names
 // Remove (or keep) the gaussians inside a box/sphere region, writing a trimmed
 // .ply. Runs the Node trim worker. The region is in the same frame the GUI
 // box/sphere fields use (what -B/-S consume). Any single-file splat works: PLY is
-// trimmed directly; other formats (.sog/.spz/.splat/.ksplat/.lcc) are decompressed
+// trimmed directly; other formats (.sog/.spz/.splat/.ksplat/.lcc/.glb/.csv) are decompressed
 // to a temp PLY via the CLI first, then trimmed — so the output is always .ply.
 export const buildTrimCommand = ({ input, options = {}, workspaceDir }) => {
-    if (/(^|\/)(lod-)?meta\.json$/i.test(input) || !/\.(ply|sog|spz|splat|ksplat|lcc2?)$/i.test(input)) {
-        throw new Error('Trim works on single-file splats (.ply/.sog/.spz/.splat/.ksplat/.lcc) — not bundle folders');
+    if (/(^|\/)(lod-)?meta\.json$/i.test(input) || !/\.(ply|sog|spz|splat|ksplat|lcc2?|glb|csv)$/i.test(input)) {
+        throw new Error('Trim works on single-file splats (.ply/.sog/.spz/.splat/.ksplat/.lcc/.glb/.csv) — not bundle folders');
     }
     const mode = options.mode === 'keep' ? 'keep' : 'remove';
     const box = Array.isArray(options.box) ? options.box : null;

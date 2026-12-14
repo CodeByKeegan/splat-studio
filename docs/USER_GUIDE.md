@@ -85,7 +85,9 @@ To add splats:
 
 1. **Drop** files anywhere in the window, or click **browse**. Supported inputs:
    `.ply`, `.compressed.ply`, `.sog`, `.spz`, `.splat`, `.ksplat`, `.lcc`, `.lcc2`,
-   `meta.json`, and `.mjs` generators. PLY sources must be binary (little- or
+   `.glb` (`KHR_gaussian_splatting`), `.csv` (splat data, as exported by this app),
+   `meta.json`, and `.mjs` generators. A `*.collision.glb` is a mesh, not a splat, and is
+   never offered as an input. PLY sources must be binary (little- or
    big-endian); ASCII PLY no longer loads in Export, LOD, Render, or Collision —
    re-export it as binary PLY first.
 2. The **file list** shows every source in the project, one row per file:
@@ -93,7 +95,7 @@ To add splats:
 
    - The **gaussian count** is read straight from the file's own metadata — instant, no
      analysis run. Hover it for the exact number; on LOD bundles it breaks down per
-     level. (Formats that don't store a readable count — `.ksplat`, `.lcc` — omit it.)
+     level. (Formats that don't store a readable count — `.ksplat`, `.lcc`, `.glb`, `.csv` — omit it.)
    - The **👁 eye** shows or hides the file in the viewport. Several splats (and streamed
      LOD bundles) can be shown at once: a bright eye is visible, a dim 🙈 is loaded but
      hidden (re-show is instant), a faint eye is not loaded yet. The most recently shown
@@ -166,7 +168,7 @@ the [LOD panel](#lod-streamed-multi-lod), and image renders in the
 [Render panel](#render-webp-image).
 
 1. **Input** — pick any source in the project (including formats the viewer can't
-   display, like `.spz`/`.splat`/`.ksplat`/`.lcc`/`.lcc2`, and `.mjs` generators).
+   display, like `.spz`/`.splat`/`.ksplat`/`.lcc`/`.lcc2`/`.glb`/`.csv`, and `.mjs` generators).
    For `.lcc`/`.lcc2` or a streamed-LOD `lod-meta.json` bundle (including one this
    app baked in the [LOD panel](#lod-streamed-multi-lod)), a **LOD levels** field
    appears to read back only a subset of levels (`--select-lod`, comma-separated,
@@ -184,14 +186,22 @@ the [LOD panel](#lod-streamed-multi-lod), and image renders in the
    | **HTML viewer** | Self-contained viewer page with the splat embedded |
 
 3. Set format-specific options as they appear. For SOG-backed outputs that's a
-   paired **SH iterations** / **Encoder workers** row — iterations trade quality
-   for speed, while Encoder workers (`--max-workers`) only changes encode speed,
-   not the output (`0` = serial). Tick **Maximum compression (slower)**
+   paired **SH palette** / **Encoder workers** row. **SH palette** sizes the
+   view-dependent colour data: the **Auto** choices write the smallest palette that keeps
+   the visible colour error under a target (`--sh-color-error`), and **Fixed size**
+   (SOG output only) reveals **Palette size** and **SH iterations**. Auto needs a GPU;
+   with **Device** set to CPU the palette is sized by gaussian count and **SH iterations**
+   appears. Very large scenes use that size-based palette on a GPU too. **Encoder workers** (`--max-workers`) only changes encode speed,
+   not the output (`0` = serial). **Viewer compatibility** picks the SOG version: current
+   viewers get SOG v3, which needs PlayCanvas engine 2.24.1 or newer; choose **Older
+   viewers (SOG v2)** if the file is for an older player. HTML output always embeds v3. Tick **Maximum compression (slower)**
    (`--webp-effort 9`) for slightly smaller SOG/HTML files (under 1%) at several
    times the encode time. For HTML viewer output, a **Viewer settings** JSON must be
    a valid viewer settings file (a v1 file needs `camera` and `background` objects);
    an invalid file stops the export, and the error (or the job log) names the bad
-   field. Other formats surface SPZ version, HTML viewer
+   field. For PLY, **Tool compatibility** can clamp opacity
+   (`--ply-logit-opacity`) or write the strict 3DGS layout (`--ply-inria`) that importers
+   such as PostShot and Octane expect. Other formats surface SPZ version, HTML viewer
    options, etc. Then click **Export**. The job lands in the **Jobs** panel — click it
    there for its exact CLI command and live output. Jobs queue up and run one at a
    time by default; the panel's **parallel** field raises how many may run at once
@@ -221,7 +231,8 @@ The **Filter** section applies encode-time filters to the splat before it's writ
 They run in a fixed pipeline order (and don't apply to streamed-LOD bakes):
 
 - **Strip SH bands above** — drop spherical-harmonic bands to shrink the file
-  (`-H`, e.g. keep only band 0 for flat color).
+  (`-H`, e.g. keep only band 0 for flat color). Sources can carry up to 4 bands;
+  Compressed PLY and GLB hold at most 3.
 - **Filter by value** — keep/drop by a property comparison (`-V`); pick the property,
   comparator, and threshold.
 - **Remove floaters** — strip disconnected specks (`--filter-floaters`); a GPU pass with optional
@@ -252,8 +263,8 @@ The LOD panel bakes a **streamed multi-LOD SOG** — a `lod-meta.json` plus per-
 folders that the engine streams by camera distance, for scenes too big to load at once.
 
 1. **Input** — the highest-detail source (LOD 0).
-2. Set the paired **SH iterations** / **Encoder workers** row and **Maximum compression**
-   (as in Export).
+2. Set the paired **SH palette** / **Encoder workers** row, **Maximum compression** and
+   **Viewer compatibility** (as in Export; a bake has no fixed palette size).
 3. **LOD source** — *Decimate input automatically* derives the lighter levels from the
    single input, or *Combine existing files as levels* uses files you already have
    (e.g. exports at different gaussian counts) as explicit levels.
@@ -302,6 +313,7 @@ panel (its **▸** chevron, or **Details** in the **⋯** menu) to read the reci
 ## Render: WebP image
 
 ![Render WebP options](screenshots/render-tab.png)
+![Depth of field and motion blur options](screenshots/render-blur.png)
 
 The Render panel GPU-renders a lossless **WebP image** of the splat through the
 rasterizer.
@@ -310,13 +322,20 @@ rasterizer.
 2. Set the per-axis **Camera** and **Look at** fields — or click **📷 from viewer** to copy
    the current viewport camera as a starting point, then fine-tune by dragging the
    **Render camera** gizmo (select it in the [Scene panel](#scene-hierarchy)).
-3. Set **FOV°**, **Resolution**, **Projection** (pinhole or equirect 360°), and a
-   **Background** color.
-4. Optionally add **Depth of field** (f-stop + focus distance, pinhole only). **Blur
-   quality** sets the aperture samples (`--dof-samples`: Draft 8 / Standard 32 / High
-   128), and each sample is a full render. Optionally add **Motion blur** (an end camera
-   pose + shutter / sample count; shutter defaults to 1, the whole move). With both on,
-   the cost is DoF samples × motion samples renders per image.
+3. Pick a **Projection**, then set **Resolution** and a **Background** color.
+   **Perspective** is a normal lens, set by **FOV°**. **Orthographic** keeps parallel lines
+   parallel, for plans and elevations; **Ortho height** is half the image height in world
+   units (`--ortho-height`), and leaving it empty frames the look-at point the way the
+   perspective FOV would. **Equirect 360°** renders a full panorama (2:1 resolution).
+
+   ![Orthographic render camera](screenshots/render-ortho.png)
+4. Optionally add **Depth of field** (f-stop + focus distance, perspective only)
+   and **Motion blur** (an end camera pose + shutter; shutter defaults to 1, the whole
+   move). With either on, **Blur quality** appears and covers both: **Draft**, **Standard**
+   and **High** (`--quality`) keep rendering samples until the noise is low enough, so light
+   blur finishes early and a long fast move takes longer. Each sample is a full render;
+   **Max samples** (`--max-samples`, default 512) caps them. **Exact count** (`--samples`)
+   renders a fixed number and gives the same image every run.
 5. Pick the **Device** and click **Render WebP image**.
 
 The render camera is also previewed as a **frustum gizmo** in the viewport (and live in
@@ -405,7 +424,7 @@ is untouched. `splat-transform`'s `-B`/`-S` can only *keep* inside, so this runs
 local trim.
 
 It works on **any single-file splat**, not just PLY: non-PLY inputs
-(`.sog`/`.spz`/`.splat`/`.ksplat`/`.lcc`) are decompressed to a temp PLY via the CLI
+(`.sog`/`.spz`/`.splat`/`.ksplat`/`.lcc`/`.glb`/`.csv`) are decompressed to a temp PLY via the CLI
 first, then trimmed. The output is always a `.ply`.
 
 ---

@@ -18,16 +18,33 @@ const RUN_LABELS: Record<string, string> = {
     'html': 'Export → HTML viewer'
 };
 
+const shPalette = $<HTMLSelectElement>('convert-sh-palette');
+const convertDevice = $<HTMLSelectElement>('convert-device');
+// --sh-color-error per automatic palette choice; '' = CLI default
+export const SH_COLOR_ERROR: Record<string, number> = { fine: 2, small: 10 };
+
 export const updateConvertRows = (): void => {
     const f = convertFormat.value;
     const isSog = f === 'sog' || f === 'sog-unbundled' || f === 'html';
     $('row-sog-encode').classList.toggle('hidden', !isSog);
     $('row-sog-effort').classList.toggle('hidden', !isSog);
+    const isSogFile = isSog && f !== 'html';
+    shPalette.querySelector<HTMLOptionElement>('option[value="fixed"]')!.disabled = !isSogFile;
+    if (isSog && !isSogFile && shPalette.value === 'fixed') {
+        shPalette.value = '';
+        shPalette.dispatchEvent(new Event('change', { bubbles: true })); // persist the reset
+    }
+    const fixed = shPalette.value === 'fixed';
+    $('row-sog-palette').classList.toggle('hidden', !isSog || !(fixed || convertDevice.value === 'cpu'));
+    $('field-palette-size').classList.toggle('hidden', !fixed);
+    $('row-sog-version').classList.toggle('hidden', !isSogFile);
+    $('row-ply-compat').classList.toggle('hidden', f !== 'ply');
     $('row-spz-version').classList.toggle('hidden', f !== 'spz');
     $('html-rows').classList.toggle('hidden', f !== 'html');
     if (!convertRun.disabled) convertRun.textContent = RUN_LABELS[f] ?? 'Export';
 };
 convertFormat.onchange = updateConvertRows;
+for (const el of [shPalette, convertDevice]) el.addEventListener('change', updateConvertRows);
 
 // an .lcc / .lcc2 / lod-meta.json input reveals the LOD-select row
 export const updateInputRows = (): void => {
@@ -53,11 +70,17 @@ convertRun.onclick = () => {
     const input = convertInput.value;
     if (!input) return showToast('Pick an input file first', true);
     if (!panelValid('panel-convert')) return;
+    const format = convertFormat.value;
+    const isSogFile = format === 'sog' || format === 'sog-unbundled';
     void runJob(() => api.startConvert({
         input,
-        format: convertFormat.value,
+        format,
         options: {
             iterations: Number($<HTMLInputElement>('convert-iterations').value),
+            shColorError: SH_COLOR_ERROR[shPalette.value],
+            shPaletteSize: isSogFile && shPalette.value === 'fixed' ? Number($<HTMLSelectElement>('convert-palette-size').value) : undefined,
+            sogVersion: isSogFile && $<HTMLSelectElement>('convert-sog-version').value === '2' ? 2 : undefined,
+            plyCompat: format === 'ply' ? ($<HTMLSelectElement>('convert-ply-compat').value || undefined) as 'logit' | 'inria' | undefined : undefined,
             maxWorkers: Number($<HTMLInputElement>('convert-max-workers').value),
             webpEffort: $<HTMLInputElement>('convert-webp-max').checked ? 9 : undefined,
             spzVersion: Number($<HTMLSelectElement>('convert-spz-version').value),
