@@ -221,25 +221,24 @@ async function run() {
         await js(`var p=document.getElementById('panel-render'); if(p) p.scrollTop=0; window.__doc.hl(['#render-input','#webp-camera','#render-run'],{numbered:true});`);
         await sleep(150);
     });
-    // set a control like a user edit would
-    const setField = (id, value) => js(`(function(){var e=document.getElementById(${JSON.stringify(id)}); e.value=${JSON.stringify(value)}; for (const t of ['input','change']) e.dispatchEvent(new Event(t,{bubbles:true}));})()`);
     add('render-blur', async () => {
         await js(`window.__doc.clear(); window.__doc.rail('panel-scene'); window.__doc.rail('panel-render');`);
-        await setField('webp-fstop', '2.8');
-        await setField('webp-cameraend', '2.3,1,-2');
+        await js(`var e=document.getElementById('webp-fstop'); e.value='2.8'; e.dispatchEvent(new Event('change',{bubbles:true}));
+            var e=document.getElementById('webp-cameraend'); e.value='2.3,1,-2'; e.dispatchEvent(new Event('change',{bubbles:true}));`);
         await js(`document.getElementById('render-run').scrollIntoView({block:'end'});`);
         await sleep(300);
         await js(`window.__doc.hl(['#webp-dof-rows','#row-webp-blurquality'],{numbered:true});`);
     });
-    add('__reset-render-blur', async () => { await setField('webp-fstop', ''); await setField('webp-cameraend', ''); });
+    add('__reset-render-blur', async () => { await js(`var e=document.getElementById('webp-fstop'); e.value=''; e.dispatchEvent(new Event('change',{bubbles:true}));
+            var e=document.getElementById('webp-cameraend'); e.value=''; e.dispatchEvent(new Event('change',{bubbles:true}));`); });
     add('render-ortho', async () => {
         await js(`window.__doc.clear(); window.__doc.rail('panel-scene'); window.__doc.rail('panel-render');`);
-        await setField('webp-projection', 'ortho');
+        await js(`var e=document.getElementById('webp-projection'); e.value='ortho'; e.dispatchEvent(new Event('change',{bubbles:true}));`);
         await js(`document.getElementById('panel-render').scrollTop=0;`);
         await sleep(400);
         await js(`window.__doc.hl(['#webp-projection','#row-webp-orthoheight'],{numbered:true});`);
     });
-    add('__reset-render-ortho', async () => { await setField('webp-projection', 'pinhole'); });
+    add('__reset-render-ortho', async () => { await js(`var e=document.getElementById('webp-projection'); e.value='pinhole'; e.dispatchEvent(new Event('change',{bubbles:true}));`); });
     add('analyze-panel', async () => { await js(`var f=document.getElementById('convert-format'); f.value='sog'; f.dispatchEvent(new Event('change',{bubbles:true})); window.__doc.rail('panel-analyze'); window.__doc.hl('#panel-analyze');`); });
     add('collision-panel', async () => { await js(`window.__doc.rail('panel-collision'); window.__doc.hl('#panel-collision');`); });
     add('viewport-toolbar', async () => { await js(`window.__doc.clear(); window.__doc.rail('panel-files'); window.__doc.hl('#viewport-toolbar',{pad:3});`); });
