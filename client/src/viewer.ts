@@ -41,6 +41,8 @@ type RegionDrag =
  */
 export class SplatViewer {
     private app!: pc.AppBase;
+    /** immediate-mode overlay lines, drawn over everything */
+    private lines!: pc.WireRenderer;
     private camera!: pc.Entity;
     // Engine-internal casts (undocumented PlayCanvas surfaces) are tagged
     // "engine-internal:" at each site — grep for that tag when bumping playcanvas;
@@ -213,6 +215,8 @@ export class SplatViewer {
         app.on('destroy', () => observer.disconnect());
 
         this.app = app;
+        this.lines = new pc.WireRenderer(app);
+        this.lines.depthTest = false;
         this.cameraPreview = new CameraPreview(app, () => this.renderFrustum);
         this.voxels = new VoxelLayer(app);
 
@@ -1054,9 +1058,8 @@ export class SplatViewer {
     }
 
     private drawLine3(a: pc.Vec3, b: pc.Vec3, color: pc.Color): void {
-        // engine-internal: AppBase.drawLine exists at runtime but not in the typings
-        (this.app as unknown as { drawLine: (a: pc.Vec3, b: pc.Vec3, c: pc.Color, d?: boolean) => void })
-            .drawLine(a, b, color, false);
+        this.lines.color = color;
+        this.lines.line(a, b);
     }
 
     /**
