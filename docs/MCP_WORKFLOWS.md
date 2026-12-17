@@ -71,8 +71,9 @@ convert(project: "My Scan", input: "room.ply", format: "sog")     → { jobId }
 jobs(action: "wait", id: ...)                                     → outputs: room.sog
 ```
 
-Options worth reaching for: `iterations: 10` (SH-compression quality; higher = slower,
-better), `device: "cpu"` if there's no GPU (SOG has a CPU fallback), `format:
+Options worth reaching for: `shColorError: 2` (higher colour fidelity; `10` = smaller
+file, default 5; needs a GPU), `sogVersion: 2` for viewers on a PlayCanvas engine older
+than 2.24.1, `device: "cpu"` if there's no GPU (SOG has a CPU fallback), `format:
 "sog-unbundled"` for a folder of loose WebP files instead of one bundle.
 
 ### 3. Streamed LOD for big scenes
@@ -100,6 +101,11 @@ mixed-scale content such as skies. The effective choice lands in `build-meta.jso
 `"uniform"` is also the only algorithm that runs on CPU once a scene is large enough to
 split into multiple blocks (roughly 2M+ gaussians) — adaptive with `device: "cpu"` there
 fails as `gpu-required`.
+
+Pass `filterNaN: true` when a source may contain non-finite gaussians. The LOD writer
+aborts the whole bake on the first one (`has a non-finite position; run --filter-nan …`),
+so this is the remedy — it applies to every level in both modes, and the choice lands in
+`build-meta.json`.
 
 ### 4. Collision mesh for a game engine
 
@@ -133,7 +139,8 @@ render_image(project: "My Scan", input: "room.ply", image: {
 ```
 
 Camera vectors are splat-frame `"x,y,z"` strings (viewer `[x, y, z]` → `[x, -y, -z]`). For depth of field add
-`fStop: 1.4, focusDistance: 4`. To *see* what the camera will frame before burning a
+`fStop: 1.4, focusDistance: 4` (optionally `quality: "draft" | "high"`, or `samples: 64`
+for a fixed count; each sample is a full render). To *see* what the camera will frame before burning a
 render, use the editor: `render_pose(action: "set", camera: [...], lookAt: [...])`
 shows a frustum in the viewport, then `viewport_screenshot(max_width: 800)` to check.
 
@@ -189,6 +196,16 @@ height`; omit it for the 2048x1024 default). `camera` is the pano's eye point. T
 output WebP drops straight into Splat Studio's own skybox slot:
 `set_view_option(option: "skybox", value: "<file>")`.
 
+For a plan or elevation, use `projection: "ortho"` instead. It frames by `orthoHeight`
+(half the image height in world units; omit it to auto-fit the look-at point) and also
+rejects `fov` and depth of field:
+
+```
+render_image(project: "My Scan", input: "room.ply", image: {
+    projection: "ortho", camera: "0,10,0", lookAt: "0,0,0", up: "0,0,1", orthoHeight: 5
+})
+```
+
 ### 9. Motion-blur render
 
 Supply an end pose and the renderer integrates the camera path:
@@ -197,12 +214,13 @@ Supply an end pose and the renderer integrates the camera path:
 render_image(project: "My Scan", input: "room.ply", image: {
     camera: "3,1.6,-3",  lookAt: "0,1,0",
     cameraEnd: "2.6,1.6,-3.4", lookAtEnd: "0,1,0",
-    shutter: 0.5, motionSamples: 64, resolution: "1920x1080"
+    shutter: 0.5, quality: "high", resolution: "1920x1080"
 })
 ```
 
-`shutter` (0–1) is the exposure fraction of the move; more `motionSamples` = smoother
-trails, linearly slower. Keep the move small — motion blur sells at 10–20 cm of travel.
+`shutter` (0–1, default 1) is the exposure fraction of the move (0.5 = 180° film look); `quality` (`draft` / `normal` /
+`high`) renders samples until the noise is low enough, capped by `maxSamples` (default 512);
+`samples: 64` renders exactly that many. Keep the move small — motion blur sells at 10–20 cm of travel.
 
 ### 10. Scale to real-world units *(editor)*
 
@@ -295,7 +313,7 @@ Chain everything headlessly — e.g. "make every raw scan web-ready":
 ```
 workspace(action: "get")                              → { path, projects }
 for each project:
-    files(action: "list", project: P)                 → pick kind "splat" inputs (most carry gaussians; absent when no cheap read exists, e.g. .ksplat/.lcc — fall back to inspect stats)
+    files(action: "list", project: P)                 → pick kind "splat" inputs (most carry gaussians; absent when no cheap read exists, e.g. .ksplat/.lcc/.glb/.csv — fall back to inspect stats)
     inspect(target: "stats", project: P, input: F)
     if count > 2M:  suggest_lod_settings → build_lod(mode: "decimate", ...)
     else:           convert(format: "sog")

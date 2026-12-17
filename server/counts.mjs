@@ -114,7 +114,7 @@ const readCounts = async (abs, name) => {
         if (/\.sog$/i.test(name)) return await readSogCounts(abs);
         if (/\.splat$/i.test(name)) return await readSplatCounts(abs);
         if (/\.spz$/i.test(name)) return await readSpzCounts(abs);
-        return null; // .ksplat/.lcc/.lcc2/.glb: no cheap header count
+        return null; // .ksplat/.lcc/.lcc2/.glb/.csv: no cheap header count
     } catch {
         return null;
     }

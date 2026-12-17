@@ -2,7 +2,7 @@
 // summary / trim) into a validated splat-transform CLI argv (or trim-worker
 // invocation). Builders assume the route layer (startJob) has already validated
 // and resolved the input paths.
-import { existsSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -102,8 +102,8 @@ const vec3Arg = (v, name) => {
 
 // device: 'cpu' | 'auto' | a GPU adapter index (from -L/--list-gpus). Shared by the
 // main command and the LOD decimate pre-commands, which spawn their own CLI process
-// and must honor the same device choice. Adaptive decimation (the 3.2 default) needs
-// a device once a scene splits into multiple blocks; uniform runs on CPU at any size.
+// and must honor the same device choice. Adaptive decimation needs a device once a
+// scene splits into multiple blocks; uniform (the default) runs on CPU at any size.
 // Returns the effective device.
 const pushDeviceFlag = (args, options) => {
     if (options.device === 'cpu') {
@@ -118,10 +118,11 @@ const pushDeviceFlag = (args, options) => {
     return 'auto';
 };
 
-// decimation algorithm: adaptive (default, --decimate) allocates removal by local
-// error; uniform (--decimate-uniform) is the pre-3.2 flat-rate algorithm, lower
-// memory and better on uniformly-sized content. Same value syntax either way.
-// Validated here because /api/convert passes the request body through unchecked.
+// decimation algorithm: uniform (default, --decimate as of splat-transform 3.3)
+// removes at a flat rate everywhere, lower memory and better on uniformly-sized
+// content; adaptive (--decimate-adaptive) allocates removal by local error. Same
+// value syntax either way. Validated here because /api/convert passes the request
+// body through unchecked.
 const decimateAlgorithm = (options) => {
     const a = String(options.decimateAlgorithm ?? '').trim() || 'adaptive';
     if (a !== 'adaptive' && a !== 'uniform') {
@@ -129,19 +130,96 @@ const decimateAlgorithm = (options) => {
     }
     return a;
 };
-const decimateFlag = (options) => (decimateAlgorithm(options) === 'uniform' ? '--decimate-uniform' : '--decimate');
+const decimateFlag = (options) => (decimateAlgorithm(options) === 'adaptive' ? '--decimate-adaptive' : '--decimate');
 
 // --scratch-dir: decimation spill directory. Deliberately NOT workspace-guarded —
 // pointing spill at another volume is the point. Absolute + existing dir only.
-// Callers consult it only when --decimate is active; blank/unset returns null.
-const scratchDirArg = (options) => {
+// Callers consult it only when --decimate is active.
+// blank = the project dir (the CLI has no default and fails a decimation too deep for memory)
+const scratchDirArg = (options, workspaceDir) => {
     const s = String(options.scratchDir ?? '').trim();
-    if (!s) return null;
+    if (!s) return workspaceDir ? path.resolve(workspaceDir) : null;
     if (!path.isAbsolute(s)) throw new Error(`Invalid scratch directory: ${s} (must be an absolute path)`);
     let st = null;
     try { st = statSync(s); } catch { /* missing */ }
     if (!st?.isDirectory()) throw new Error(`Scratch directory not found: ${s} (must be an existing directory)`);
     return s;
+};
+
+// whole number in [min, max] or undefined when blank; throws (400) otherwise
+const intOrUndef = (v, label, min, max) => {
+    if (v == null || v === '') return undefined;
+    const n = Number(v);
+    if (!Number.isInteger(n) || n < min || n > max) throw new Error(`Invalid ${label}: ${v} (whole number ${min}-${max})`);
+    return n;
+};
+
+// SOG palette + format options shared by SOG, HTML and LOD output
+const pushSogOptions = (args, options, format) => {
+    let sogVersion, shColorError;
+    if (options.sogVersion != null && options.sogVersion !== '') {
+        sogVersion = Number(options.sogVersion);
+        if (sogVersion !== 2 && sogVersion !== 3) throw new Error(`Invalid SOG version: ${options.sogVersion} (use 2 or 3)`);
+        if (format === 'html' && sogVersion === 2) throw new Error('HTML viewer output always embeds the current SOG format — choose SOG output for legacy v2');
+        if (format !== 'html') args.push('--sog-version', String(sogVersion));
+    }
+    if (options.shColorError != null && options.shColorError !== '') {
+        shColorError = Number(options.shColorError);
+        if (!Number.isFinite(shColorError) || shColorError < 0.25 || shColorError > 50) throw new Error(`Invalid SH colour error: ${options.shColorError} (0.25-50 levels)`);
+        args.push('--sh-color-error', String(shColorError));
+    }
+    const paletteSize = intOrUndef(options.shPaletteSize, 'SH palette size', 1, sogVersion === 2 ? 65536 : 262144);
+    if (paletteSize != null) {
+        // the HTML and LOD writers ignore a fixed size
+        if (format !== 'sog' && format !== 'sog-unbundled') throw new Error('A fixed SH palette size applies to SOG output only — HTML and streamed LOD size the palette by colour error');
+        if (shColorError != null) throw new Error('Use either shColorError (automatic) or shPaletteSize (fixed), not both');
+        args.push('--sh-palette-size', String(paletteSize));
+    }
+    return { sogVersion, shColorError };
+};
+
+// --quality: a preset or a target pixel error in 8-bit levels
+const qualityArg = (v) => {
+    if (v == null || v === '') return undefined;
+    if (['draft', 'normal', 'high'].includes(v)) return v;
+    const n = Number(v);
+    if (!Number.isFinite(n) || n < 0.25 || n > 64) throw new Error(`Invalid quality: ${v} (draft, normal, high, or a pixel error 0.25-64)`);
+    return String(n);
+};
+
+// half image height that frames the look-at plane like the given FOV
+// (mirrored by autoOrthoHeight in client/src/render-panel.ts)
+const autoOrthoHeight = (camera, lookAt, fov) => {
+    const a = camera.split(',').map(Number), b = lookAt.split(',').map(Number);
+    const dist = Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+    return Math.max(dist * Math.tan(fov * Math.PI / 360), 0.001);
+};
+
+// --lod-file-count: K splats per file, per level from finest (last repeats)
+const lodFileCountArg = (v) => {
+    if (v == null || v === '') return undefined;
+    const list = Array.isArray(v) ? v : [v];
+    if (list.length < 1 || list.length > 8) throw new Error(`Invalid LOD file count: ${JSON.stringify(v)} (1-8 values)`);
+    return list.map((n) => intOrUndef(n === '' || n == null ? NaN : n, 'LOD file count', 1, 65536));
+};
+
+// mirrors the CLI's viewer-settings shape check (an invalid file fails the export)
+const isObj = (v) => v != null && typeof v === 'object' && !Array.isArray(v);
+const checkViewerSettings = (abs, rel) => {
+    let text;
+    try { text = readFileSync(abs, 'utf8'); }
+    catch (e) { throw new Error(`Viewer settings: ${rel} is not readable (${e.code ?? e.message})`); }
+    // the CLI's JSON.parse rejects a BOM
+    if (text.charCodeAt(0) === 0xFEFF) throw new Error(`Viewer settings: ${rel} has a UTF-8 BOM; save it without one`);
+    let s;
+    try { s = JSON.parse(text); }
+    catch (e) { throw new Error(`Viewer settings: ${rel} is not valid JSON (${e.message})`); }
+    if (!isObj(s)) throw new Error(`Viewer settings: ${rel} must be a JSON object`);
+    if (s.version === 2) return; // full schema left to the CLI
+    if (s.version !== undefined) throw new Error(`Viewer settings: settings.version must be absent (v1) or 2, got ${JSON.stringify(s.version)}`);
+    for (const k of ['camera', 'background']) {
+        if (!isObj(s[k])) throw new Error(`Viewer settings: settings.${k} must be an object (a v1 file needs camera and background objects)`);
+    }
 };
 
 // -B/-S spatial crop, shared by convert and collision. They are per-input filter
@@ -178,7 +256,7 @@ const pushCropFilters = (args, options) => {
 // written (CLI grammar: input [ACTIONS] output). Fixed pipeline order; only
 // non-default values emit a flag. Not used by the LOD path, which bakes levels
 // of its own.
-const pushConvertActions = (args, options) => {
+const pushConvertActions = (args, options, workspaceDir) => {
     if (options.filterNaN) args.push('-N');
 
     const tr = options.translate;
@@ -199,7 +277,7 @@ const pushConvertActions = (args, options) => {
 
     if (options.filterHarmonics != null && options.filterHarmonics !== '') {
         const h = Number(options.filterHarmonics);
-        if (![0, 1, 2, 3].includes(h)) throw new Error(`Invalid filter-harmonics value: ${options.filterHarmonics} (must be 0-3)`);
+        if (![0, 1, 2, 3, 4].includes(h)) throw new Error(`Invalid filter-harmonics value: ${options.filterHarmonics} (must be 0-4)`);
         args.push('-H', String(h));
     }
 
@@ -247,7 +325,7 @@ const pushConvertActions = (args, options) => {
         if (!/^\d+%?$/.test(d)) throw new Error(`Invalid decimate value: ${d} (use a count or percentage like 50%)`);
         // must be the final action, and requires .ply output (guarded in buildConvertCommand)
         args.push(decimateFlag(options), d);
-        const sd = scratchDirArg(options);
+        const sd = scratchDirArg(options, workspaceDir);
         if (sd) args.push('--scratch-dir', sd); // spill location (global option)
     }
 };
@@ -293,13 +371,13 @@ const buildLodCombine = ({ input, options, args, output, lodDir, settings, build
 // writing a .ply, so it can't run inline while tagging LOD levels. Pre-decimate
 // each level to a temp .ply in a sibling <lod>-src dir, then combine the raw
 // input (level 0) with those pre-authored levels in one invocation.
-const buildLodDecimate = ({ input, options, args, output, lodDir, settings, buildMetaName }) => {
+const buildLodDecimate = ({ input, options, args, output, lodDir, settings, buildMetaName, workspaceDir }) => {
     const levels = Math.round(num(options.lodLevels, 3, 1, 8));
     const keep = num(options.lodKeepPercent, 50, 5, 95);
     const tmpDir = `${lodDir}-src`;
     const tmp = (level) => `${tmpDir}/l${level}.ply`;
 
-    const sd = scratchDirArg(options); // each pre-command decimates
+    const sd = scratchDirArg(options, workspaceDir); // each pre-command decimates
     // provenance is the original input at each level's kept percentage — the
     // l<n>.ply temps are plumbing
     const metaLevels = [{ level: 0, source: input, keepPercent: 100 }];
@@ -362,8 +440,9 @@ export const buildConvertCommand = ({ input, format, options = {}, workspaceDir 
     const args = [cliPath, '--no-tty', '-w'];
     if (options.verbose) args.push('--verbose', '--memory'); // diagnostics
     const device = pushDeviceFlag(args, options);
-    let iterations, maxWorkers;
+    let iterations, maxWorkers, webpEffort, sogVersion, shColorError;
     if (format === 'sog' || format === 'sog-unbundled' || format === 'html' || format === 'lod') {
+        // used by fixed palettes and by CPU encoding
         iterations = Math.round(num(options.iterations, 10, 1, 100));
         args.push('-i', String(iterations));
         // SOG encoder worker threads (--max-workers); 0 = inline/serial
@@ -371,6 +450,14 @@ export const buildConvertCommand = ({ input, format, options = {}, workspaceDir 
             maxWorkers = Math.round(num(options.maxWorkers, 4, 0, 64));
             args.push('--max-workers', String(maxWorkers));
         }
+        webpEffort = intOrUndef(options.webpEffort, 'WebP effort', 0, 9);
+        if (webpEffort != null) args.push('--webp-effort', String(webpEffort));
+        ({ sogVersion, shColorError } = pushSogOptions(args, options, format));
+    }
+    if (options.plyCompat != null && options.plyCompat !== '') {
+        if (options.plyCompat !== 'logit' && options.plyCompat !== 'inria') throw new Error(`Invalid PLY compatibility: ${options.plyCompat} (use "logit" or "inria")`);
+        if (format !== 'ply') throw new Error('PLY compatibility applies to PLY output only');
+        args.push(options.plyCompat === 'inria' ? '--ply-inria' : '--ply-logit-opacity');
     }
     if (format === 'html') {
         if (options.unbundled) args.push('--unbundled'); // separate files instead of one .html
@@ -379,6 +466,7 @@ export const buildConvertCommand = ({ input, format, options = {}, workspaceDir 
             if (!/^[A-Za-z0-9()._ /-]+\.json$/i.test(vs) || vs.includes('..')) {
                 throw new Error(`Invalid viewer-settings path: ${vs}`);
             }
+            if (workspaceDir) checkViewerSettings(path.resolve(workspaceDir, ...vs.split('/')), vs);
             args.push('--viewer-settings', vs);
         }
     }
@@ -394,9 +482,13 @@ export const buildConvertCommand = ({ input, format, options = {}, workspaceDir 
         const chunkExtent = Math.round(num(options.lodChunkExtent, 16, 1, 1000));
         args.push('--lod-chunk-count', String(chunkCount));
         args.push('--lod-chunk-extent', String(chunkExtent));
+        const chunkMin = Math.round(num(options.lodChunkMin === '' ? undefined : options.lodChunkMin, 8, 0, 8192));
+        args.push('--lod-chunk-min', String(chunkMin));
+        const fileCount = lodFileCountArg(options.lodFileCount);
+        if (fileCount) args.push('--lod-file-count', fileCount.join(','));
         const lodDir = output.split('/')[0];
         // build recipe skeleton — gaussians/createdAt/generator fill in at write time
-        const settings = { iterations, maxWorkers, device, chunkCount, chunkExtent, filterNaN: !!options.filterNaN };
+        const settings = { iterations, maxWorkers, webpEffort, sogVersion, shColorError, device, chunkCount, chunkExtent, chunkMin, fileCount, filterNaN: !!options.filterNaN };
         const buildMetaName = `${lodDir}/build-meta.json`;
 
         const rawFiles = Array.isArray(options.lodFiles) ? options.lodFiles : null;
@@ -415,7 +507,7 @@ export const buildConvertCommand = ({ input, format, options = {}, workspaceDir 
         if (pairs.length > 0 && pairs.every((p) => p.env)) {
             throw new Error('Combine mode needs at least one non-environment LOD level');
         }
-        const ctx = { input, options, args, output, lodDir, settings, buildMetaName, pairs };
+        const ctx = { input, options, args, output, lodDir, settings, buildMetaName, pairs, workspaceDir };
         return pairs.length > 0 ? buildLodCombine(ctx) : buildLodDecimate(ctx);
     }
 
@@ -442,24 +534,37 @@ export const buildConvertCommand = ({ input, format, options = {}, workspaceDir 
         }
     }
     // Convert-panel transforms/filters + filterNaN + decimate + morton-order
-    pushConvertActions(args, options);
+    pushConvertActions(args, options, workspaceDir);
     // WebP image render: camera + projection + DoF + motion blur, before output
     if (format === 'webp') {
         const img = options.image ?? {};
-        const equirect = img.projection === 'equirect';
-        if (equirect) args.push('--projection', 'equirect');
-        args.push('--camera-pos', csv(img.camera ?? '2,1,-2', 'camera', 3));
-        args.push('--camera-target', csv(img.lookAt ?? '0,0,0', 'look-at', 3));
+        const projection = img.projection || 'pinhole';
+        if (!['pinhole', 'perspective', 'ortho', 'equirect'].includes(projection)) throw new Error(`Invalid projection: ${projection} (use perspective, ortho or equirect)`);
+        const ortho = projection === 'ortho';
+        const pinhole = projection === 'pinhole' || projection === 'perspective';
+        const camera = csv(img.camera ?? '2,1,-2', 'camera', 3);
+        const lookAt = csv(img.lookAt ?? '0,0,0', 'look-at', 3);
+        if (!pinhole) args.push('--projection', projection);
+        if (ortho) {
+            const height = img.orthoHeight == null || img.orthoHeight === ''
+                ? autoOrthoHeight(camera, lookAt, num(img.fov || undefined, 60, 1, 179))
+                : num(img.orthoHeight, 1, 0.001, 100000);
+            args.push('--ortho-height', String(Number(height.toFixed(4))));
+        }
+        args.push('--camera-pos', camera);
+        args.push('--camera-target', lookAt);
         args.push('--camera-up', csv(img.up ?? '0,1,0', 'up', 3));
-        if (!equirect && img.fov) args.push('--camera-fov', String(num(img.fov, 60, 1, 179)));
+        if (pinhole && img.fov) args.push('--camera-fov', String(num(img.fov, 60, 1, 179)));
         if (img.resolution) {
             const r = String(img.resolution).trim().toLowerCase();
             if (!/^\d{2,5}x\d{2,5}$/.test(r)) throw new Error(`Invalid resolution: ${r} (use WxH like 1920x1080)`);
             args.push('--resolution', r);
         }
-        if (img.near) args.push('--camera-near', String(num(img.near, 0.2, 0.0001, 1000)));
+        if (ortho && img.near != null && img.near !== '') args.push('--camera-near', String(num(img.near, 0.2, -100000, 100000))); // may be negative
+        else if (img.near) args.push('--camera-near', String(num(img.near, 0.2, 0.0001, 1000)));
         if (img.background) args.push('--background', csv(img.background, 'background', 3));
-        if (!equirect && img.fStop) { // depth of field (pinhole only)
+        const dof = pinhole && !!img.fStop;
+        if (dof) { // depth of field (pinhole only)
             args.push('--f-stop', String(num(img.fStop, 2.8, 0.5, 64)));
             if (img.focusDistance) args.push('--focus-distance', String(num(img.focusDistance, 1, 0.001, 10000)));
             if (img.sensorSize) args.push('--sensor-size', String(num(img.sensorSize, 0.024, 0.0001, 1000)));
@@ -468,8 +573,26 @@ export const buildConvertCommand = ({ input, format, options = {}, workspaceDir 
             args.push('--camera-pos-end', csv(img.cameraEnd, 'camera-end', 3));
             if (img.lookAtEnd) args.push('--camera-target-end', csv(img.lookAtEnd, 'look-at-end', 3));
             if (img.upEnd) args.push('--camera-up-end', csv(img.upEnd, 'up-end', 3));
-            if (img.shutter != null && img.shutter !== '') args.push('--shutter', String(num(img.shutter, 1, 0, 1)));
-            if (img.motionSamples) args.push('--motion-samples', String(Math.round(num(img.motionSamples, 16, 1, 256))));
+            // pinned to 1 (the CLI default is 0.5)
+            args.push('--shutter', String(num(img.shutter === '' ? undefined : img.shutter, 1, 0, 1)));
+        }
+        const quality = qualityArg(img.quality);
+        const samples = intOrUndef(img.samples, 'samples', 1, 4096);
+        const maxSamples = intOrUndef(img.maxSamples, 'max samples', 1, 4096);
+        // dofSamples / motionSamples: older per-effect counts, mapped to one exact count
+        const legacy = Math.max(
+            dof ? intOrUndef(img.dofSamples, 'DoF samples', 1, 512) ?? 0 : 0,
+            img.cameraEnd && img.motionSamples ? Math.round(num(img.motionSamples, 16, 1, 256)) : 0
+        );
+        if (dof || img.cameraEnd) {
+            // an explicit new-style option beats a legacy count
+            const exact = samples ?? (quality == null && maxSamples == null && legacy ? legacy : undefined);
+            if (exact != null) {
+                args.push('--samples', String(exact));
+            } else {
+                if (quality != null) args.push('--quality', quality);
+                if (maxSamples != null) args.push('--max-samples', String(maxSamples));
+            }
         }
     }
     args.push(output);
@@ -557,11 +680,11 @@ const viewableOutputs = (names) => names
 // Remove (or keep) the gaussians inside a box/sphere region, writing a trimmed
 // .ply. Runs the Node trim worker. The region is in the same frame the GUI
 // box/sphere fields use (what -B/-S consume). Any single-file splat works: PLY is
-// trimmed directly; other formats (.sog/.spz/.splat/.ksplat/.lcc) are decompressed
+// trimmed directly; other formats (.sog/.spz/.splat/.ksplat/.lcc/.glb/.csv) are decompressed
 // to a temp PLY via the CLI first, then trimmed — so the output is always .ply.
 export const buildTrimCommand = ({ input, options = {}, workspaceDir }) => {
-    if (/(^|\/)(lod-)?meta\.json$/i.test(input) || !/\.(ply|sog|spz|splat|ksplat|lcc2?)$/i.test(input)) {
-        throw new Error('Trim works on single-file splats (.ply/.sog/.spz/.splat/.ksplat/.lcc) — not bundle folders');
+    if (/(^|\/)(lod-)?meta\.json$/i.test(input) || !/\.(ply|sog|spz|splat|ksplat|lcc2?|glb|csv)$/i.test(input)) {
+        throw new Error('Trim works on single-file splats (.ply/.sog/.spz/.splat/.ksplat/.lcc/.glb/.csv) — not bundle folders');
     }
     const mode = options.mode === 'keep' ? 'keep' : 'remove';
     const box = Array.isArray(options.box) ? options.box : null;

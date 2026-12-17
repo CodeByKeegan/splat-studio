@@ -56,12 +56,11 @@ const EYE_HINTS: Record<string, string> = {
 };
 
 const KIND_HINTS: Record<string, string> = {
-    splat: 'Gaussian splat — usable as convert/collision input',
+    splat: 'Gaussian splat (incl. .glb/.csv splat data) — usable as convert/collision input',
     lod: 'Streamed multi-LOD SOG — view streams chunks by camera distance; not usable as a conversion input',
     voxel: 'Sparse voxel octree (collision job output) — view it as translucent boxes, or use for runtime collision in supersplat-viewer',
     collision: 'Collision triangle mesh — view it as a wireframe over the splat',
-    glb: 'glTF binary (KHR_gaussian_splatting splat export)',
-    export: 'Export artifact (CSV / HTML / image)',
+    export: 'Export artifact (HTML / image)',
     generator: 'Procedural splat generator (.mjs) — run it from the Generate tab with -p params (Beta, local only)',
     other: 'Unrecognized file type'
 };
@@ -76,7 +75,7 @@ export const refreshFiles = async (highlight?: Set<string>) => {
     for (const n of [...expandedFiles]) if (!listed.has(n)) expandedFiles.delete(n);
     for (const n of [...selectedFiles]) if (!listed.has(n)) selectedFiles.delete(n);
 
-    // anything the CLI can read (incl. .spz/.splat/.ksplat/.lcc/.lcc2), not just
+    // anything the CLI can read (incl. .spz/.splat/.ksplat/.lcc/.lcc2/.glb/.csv), not just
     // what the engine can render
     const splatFiles = files.filter((f) => f.kind === 'splat');
     setSplatFileNames(splatFiles.map((f) => f.name));
@@ -521,9 +520,14 @@ const renderRecipe = (host: HTMLElement, recipe: api.LodBuildMeta): void => {
     const parts = [
         `mode ${recipe.mode}`,
         s.iterations != null ? `iterations ${s.iterations}` : '',
+        s.shColorError != null ? `SH colour error ${s.shColorError}` : '',
+        s.sogVersion != null ? `SOG v${s.sogVersion}` : '',
         s.maxWorkers != null ? `workers ${s.maxWorkers}` : '',
         s.device != null ? `device ${s.device}` : '',
         s.chunkCount != null ? `chunks ${s.chunkCount}K / ${s.chunkExtent} m` : '',
+        s.chunkMin != null ? `min split ${s.chunkMin}K` : '',
+        s.fileCount?.length ? `files ${s.fileCount.join(',')}K` : '',
+        s.webpEffort != null ? `webp effort ${s.webpEffort}` : '',
         // absent on pre-3.2 bakes, where plain --decimate was the uniform algorithm
         s.decimateAlgorithm ? `decimation ${s.decimateAlgorithm}` : ''
     ].filter(Boolean);
@@ -652,7 +656,7 @@ const fileActions = (f: api.FileEntry, all: api.FileEntry[]): CtxItem[] => {
     const lower = f.name.toLowerCase();
     const isLod = f.kind === 'lod';
     const isGenerator = f.kind === 'generator';
-    const isSplat = f.kind === 'splat' && !isLod;                 // .ply/.sog/.spz/.splat/.ksplat/.lcc/meta.json
+    const isSplat = f.kind === 'splat' && !isLod;                 // .ply/.sog/.spz/.splat/.ksplat/.lcc/.glb/.csv/meta.json
     const isSog = isSplat && (lower.endsWith('.sog') || lower.endsWith('meta.json'));
     const isRaw = isSplat && !isSog;                              // an uncompressed source worth compressing to SOG
 

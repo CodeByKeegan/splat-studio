@@ -7,7 +7,7 @@ all in a dockable, Unity/Unreal-style tab editor you can rearrange and save per
 workspace.
 
 <!-- versions: the "Built with" line below is kept in sync by the weekly dependency-update routine -->
-**Built with [PlayCanvas](https://github.com/playcanvas/engine) `2.21.3` · [@playcanvas/splat-transform](https://github.com/playcanvas/splat-transform) `3.2.0`**
+**Built with [PlayCanvas](https://github.com/playcanvas/engine) `2.25.0` · [@playcanvas/splat-transform](https://github.com/playcanvas/splat-transform) `3.13.1`**
 
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 ![Platform: Windows](https://img.shields.io/badge/platform-Windows-blue.svg)
@@ -61,8 +61,8 @@ workspace.
   splat-transform visually; apply a scale directly to a selected splat.
 - **Analyze** — gaussian count, extent, NaN/Inf flags and per-column histograms
   as a persistent card. Procedural `.mjs` generators are first-class inputs.
-- **Render to WebP** — rasterize a splat to a lossless image (pinhole or 360°
-  equirect) with depth-of-field and motion-blur controls.
+- **Render to WebP** — rasterize a splat to a lossless image (perspective,
+  orthographic or 360° equirect) with depth-of-field and motion-blur controls.
 - **Dockable editor** — every panel and the viewport is a tab you can move,
   float, close, and reopen; layouts are saved per workspace.
 - **Self-updating desktop app** — ships as a standalone Windows app (Electron)
@@ -151,7 +151,8 @@ Then in the browser:
 0. **Project picker** (header) — switch projects (filters everything below and
    clears the viewport) or **+ New** to create one. Project scoping is
    per-request, so two windows can sit on different projects at once.
-1. **Files** — drop a `.ply` / `.sog` / `.spz` / `.splat` / `.ksplat` file
+1. **Files** — drop a `.ply` / `.sog` / `.spz` / `.splat` / `.ksplat` /
+   `.glb` / `.csv` file
    anywhere in the window (or use the generated `demo-room.ply`). Click
    a file's **👁 eye** to show or hide it (several splats can be shown at
    once); **✕** asks twice before deleting. Uploads show
@@ -160,7 +161,8 @@ Then in the browser:
    the bottom of the sidebar, and all form values survive a reload.
 2. **Export** — pick an output format. SOG bundling is filename-driven in
    splat-transform: *SOG (bundled)* writes `name.sog`, *SOG (unbundled)* writes
-   `name-sog/meta.json` + WebP textures. SH compression iterations apply to both.
+   `name-sog/meta.json` + WebP textures. **SH palette** applies to both;
+   **Viewer compatibility** writes SOG v2 for older viewers.
    *Streamed LOD SOG* writes `name-lod/lod-meta.json` plus one unbundled-SOG
    chunk folder per LOD level, spatially chunked (`-C` K-gaussians per chunk,
    `-X` meters per chunk). The viewer streams chunks by camera distance — this
@@ -234,13 +236,15 @@ Then in the browser:
 - **WebP render** — use the Render tab to rasterize
   the splat to a lossless `.webp` via the GPU (`--camera`/`--look-at`/`--fov`/
   `--resolution`/`--background`). **📷 from viewer** seeds the camera from the 3D
-  view. **Projection** switches pinhole ↔ equirectangular 360° panorama. **Depth
-  of field** (`--f-stop`/`--focus-distance`, pinhole only) and **motion blur**
-  (`--camera-end`/`--shutter`/`--motion-samples`) are exposed too.
-- **Device** dropdown — choose the GPU adapter (listed via `-L/--list-gpus`) or
+  view. **Projection** picks perspective, orthographic
+  (`--ortho-height`) or equirectangular 360° panorama. **Depth
+  of field** (`--f-stop`/`--focus-distance`, perspective only) and **motion blur**
+  (`--camera-pos-end`/`--shutter`) are exposed too, sharing one **Blur quality**
+  control (`--quality`/`--samples`/`--max-samples`).
+- **Device** dropdown — choose the GPU adapter (listed via `--list-gpus`) or
   CPU (`-g`). **Verbose** adds `--verbose --memory` diagnostics to the Job log.
-- **HTML viewer** output gains **Unbundled** (`-U`, separate files) and a
-  **Viewer settings** JSON (`-E`). An **.lcc** input gains **LOD levels** (`-O`).
+- **HTML viewer** output gains **Unbundled** (`--unbundled`, separate files) and a
+  **Viewer settings** JSON (`--viewer-settings`). An **.lcc** input gains **LOD levels** (`--select-lod`).
 
 ## Edit: measure-to-scale & set origin
 

@@ -6,6 +6,7 @@ import { splatFileNames } from './state';
 import { showToast, fmtCount, baseLabel, panelValid } from './ui';
 import { runJob } from './jobs';
 import { fillSelect, filesRefreshHooks } from './files-panel';
+import { SH_COLOR_ERROR } from './convert-panel';
 
 const lodMode = $<HTMLSelectElement>('lod-mode');
 const lodFileRows = $<HTMLDivElement>('lod-file-rows');
@@ -72,9 +73,11 @@ export const updateLodRows = (): void => {
     $('row-lod-levels').classList.toggle('hidden', combine);
     $('row-lod-decimate-algo').classList.toggle('hidden', combine);
     $('row-lod-files').classList.toggle('hidden', !combine);
+    $('row-lod-iterations').classList.toggle('hidden', $<HTMLSelectElement>('lod-device').value !== 'cpu');
     if (combine && lodFileRows.children.length === 0) addLodRow();
 };
 lodMode.onchange = updateLodRows;
+$('lod-device').addEventListener('change', updateLodRows);
 
 // ----- LOD auto-tune: fill the LOD settings from each source's gaussian count + extents -----
 const lodAutotuneBtn = $<HTMLButtonElement>('lod-autotune');
@@ -191,14 +194,20 @@ lodRun.onclick = () => {
         format: 'lod',
         options: {
             iterations: Number($<HTMLInputElement>('lod-iterations').value),
+            shColorError: SH_COLOR_ERROR[$<HTMLSelectElement>('lod-sh-palette').value],
+            sogVersion: $<HTMLSelectElement>('lod-sog-version').value === '2' ? 2 : undefined,
             maxWorkers: Number($<HTMLInputElement>('lod-max-workers').value),
+            webpEffort: $<HTMLInputElement>('lod-webp-max').checked ? 9 : undefined,
             device: $<HTMLSelectElement>('lod-device').value,
             lodLevels: Number($<HTMLInputElement>('lod-levels').value),
             lodKeepPercent: Number($<HTMLInputElement>('lod-keep').value),
             decimateAlgorithm: $<HTMLSelectElement>('lod-decimate-algo').value as 'adaptive' | 'uniform',
             lodChunkCount: Number($<HTMLInputElement>('lod-chunk-count').value),
             lodChunkExtent: Number($<HTMLInputElement>('lod-chunk-extent').value),
+            lodChunkMin: Number($<HTMLInputElement>('lod-chunk-min').value),
+            lodFileCount: $<HTMLInputElement>('lod-file-count').value.trim() === '' ? undefined : Number($<HTMLInputElement>('lod-file-count').value),
             scratchDir: $<HTMLInputElement>('scratch-dir').value.trim(),
+            filterNaN: $<HTMLInputElement>('lod-filter-nan').checked,
             lodFiles,
             lodEnvFlags
         }

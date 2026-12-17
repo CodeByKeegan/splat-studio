@@ -14,7 +14,7 @@ import { ensureJobsPolling } from './jobs';
 import { updateGenRows } from './generate-panel';
 import { updateConvertRows, updateInputRows, syncActionRows } from './convert-panel';
 import { updateLodRows } from './lod-panel';
-import { writeVecField, updateRenderFrustum } from './render-panel';
+import { writeVecField, updateRenderFrustum, updateRenderRows } from './render-panel';
 import { syncPreview, syncCropViz, ownerBoxFields, ownerSphFields, syncCarveBtn, measureToggle, updateMeasureReadout, reflectActiveMarker } from './edit-panel';
 import { regMinX, regMinY, regMinZ, regMaxX, regMaxY, regMaxZ, regSphX, regSphY, regSphZ, regSphR, regionShadeEl, syncRegionViz, updateRegionEstimate } from './region-panel';
 import { syncCollisionRows, seedX, seedY, seedZ, syncSeedViz } from './collision-panel';
@@ -42,6 +42,7 @@ dock.onDidActivePanelChange(() => { updateRenderFrustum(); rebuildSceneList(); }
 restoreFormState();
 updateConvertRows();
 updateLodRows();
+updateRenderRows();
 updateInputRows();
 void updateGenRows();
 syncActionRows();

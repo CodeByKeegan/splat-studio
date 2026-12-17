@@ -3,8 +3,9 @@
 import * as pc from 'playcanvas';
 import { flipRowsBottomUp } from './line-meshes';
 
-/** The WebP render camera's pose in viewer space (what the preview frames). */
-export type RenderFrustumPose = { camera: pc.Vec3; lookAt: pc.Vec3; fov: number; aspect: number };
+/** The WebP render camera's pose in viewer space (what the preview frames).
+ *  orthoHeight (half the view height) is set for an orthographic camera. */
+export type RenderFrustumPose = { camera: pc.Vec3; lookAt: pc.Vec3; fov: number; aspect: number; orthoHeight: number | null };
 
 /**
  * Drives a live preview of the WebP render camera into a 2D canvas. The
@@ -72,6 +73,8 @@ export class CameraPreview {
         cam.lookAt(rf.lookAt);
         const cc = cam.camera as pc.CameraComponent;
         cc.fov = rf.fov;
+        cc.projection = rf.orthoHeight ? pc.PROJECTION_ORTHOGRAPHIC : pc.PROJECTION_PERSPECTIVE;
+        if (rf.orthoHeight) cc.orthoHeight = rf.orthoHeight;
         cc.aspectRatio = w / h;
         // throttle the readback: ~15-20fps, never two reads in flight, one reused buffer
         if (this.reading || (this.frame++ % 3) !== 0) return;

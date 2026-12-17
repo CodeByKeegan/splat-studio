@@ -133,9 +133,8 @@ const fileKind = (name) => {
     if (name.endsWith('.collision.glb')) return 'collision';
     if (name.endsWith('lod-meta.json')) return 'lod';
     if (name.endsWith('meta.json')) return 'splat';
-    if (/\.(ply|sog|spz|splat|ksplat|lcc2?)$/i.test(name)) return 'splat';
-    if (name.endsWith('.glb')) return 'glb';
-    if (/\.(csv|html|webp)$/i.test(name)) return 'export';
+    if (/\.(ply|sog|spz|splat|ksplat|lcc2?|glb|csv)$/i.test(name)) return 'splat';
+    if (/\.(html|webp)$/i.test(name)) return 'export';
     if (/\.mjs$/i.test(name)) return 'generator'; // procedural splat source (-p params)
     return 'other';
 };
@@ -173,7 +172,7 @@ const listFiles = async (projectDir) => {
             const rel = prefix ? `${prefix}/${e.name}` : e.name;
             if (e.isDirectory()) {
                 if (depth < 4 && isSafeSegment(e.name)) await walk(path.join(dir, e.name), rel, depth + 1);
-            } else if (isSafeSegment(e.name) && fileKind(rel) !== 'other') {
+            } else if (isSafeSegment(e.name) && fileKind(rel) !== 'other' && !e.name.startsWith('.decimate-gen')) { // skip leftover decimation spill
                 out.push(await statEntry(rel));
             }
         }
@@ -490,6 +489,9 @@ const startJob = async (res, build, payload) => {
         for (const input of inputs) {
             if (!isSafeRelPath(input) || !existsSync(toAbs(projectDir, input))) {
                 return res.status(400).json({ error: `Input not found: ${input}` });
+            }
+            if (/\.collision\.glb$|\.voxel\.(json|bin)$/i.test(input)) {
+                return res.status(400).json({ error: `${input} is a collision/voxel output, not a splat` });
             }
         }
         // the CLI creates output subdirs itself (-w runs mkdir -p on the target dir)

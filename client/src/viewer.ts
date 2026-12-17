@@ -41,6 +41,8 @@ type RegionDrag =
  */
 export class SplatViewer {
     private app!: pc.AppBase;
+    /** immediate-mode overlay lines, drawn over everything */
+    private lines!: pc.WireRenderer;
     private camera!: pc.Entity;
     // Engine-internal casts (undocumented PlayCanvas surfaces) are tagged
     // "engine-internal:" at each site — grep for that tag when bumping playcanvas;
@@ -201,6 +203,9 @@ export class SplatViewer {
 
         const app = new pc.AppBase(canvas);
         app.init(createOptions);
+        // distance-band LOD selection (no splat budget)
+        const gs = app.scene.gsplat;
+        if (gs) { gs.splatBudgetMode = pc.GSPLAT_BUDGET_LIMIT; gs.splatBudget = 0; }
         // size from the canvas's container (CSS 100%), not the window — the
         // viewport is a resizable dock tab, so it's rarely the full window
         app.setCanvasFillMode(pc.FILLMODE_NONE);
@@ -210,6 +215,8 @@ export class SplatViewer {
         app.on('destroy', () => observer.disconnect());
 
         this.app = app;
+        this.lines = new pc.WireRenderer(app);
+        this.lines.depthTest = false;
         this.cameraPreview = new CameraPreview(app, () => this.renderFrustum);
         this.voxels = new VoxelLayer(app);
 
@@ -621,9 +628,11 @@ export class SplatViewer {
             const wires: pc.MeshInstance[] = [];
             const surfs: pc.MeshInstance[] = [];
             for (const mi of component.meshInstances) {
-                wires.push(new pc.MeshInstance(mi.mesh, this.wireMaterial, mi.node));
-                surfs.push(new pc.MeshInstance(mi.mesh, this.depthMaterial, mi.node));
-                this.collisionTriangles += Math.floor(mi.mesh.primitive[0].count / 3);
+                const mesh = mi.mesh;
+                if (!mesh) continue; // destroyed instance
+                wires.push(new pc.MeshInstance(mesh, this.wireMaterial, mi.node));
+                surfs.push(new pc.MeshInstance(mesh, this.depthMaterial, mi.node));
+                this.collisionTriangles += Math.floor(mesh.primitive[0].count / 3);
             }
             component.meshInstances = [...surfs, ...wires];
             for (const wire of wires) {
@@ -1035,28 +1044,31 @@ export class SplatViewer {
     /**
      * Camera pose for the WebP renderer's --camera/--look-at, as "x,y,z" strings.
      * The splat renders under sceneRoot's 180° X flip, so raw-splat space = viewer
-     * space mapped (x, -y, -z); look-at is a point one unit ahead of the camera.
-     * A starting point the user can fine-tune.
+     * space mapped (x, -y, -z); look-at is the viewer's focus distance ahead of
+     * the camera (it sizes the auto ortho height and default DoF focus).
      */
     cameraRenderPose(): { camera: string; lookAt: string } {
         const p = this.camera.getPosition();
-        const f = this.camera.forward;
+        // focusPoint is missing from the controls' typings
+        const focus = (this.controls as unknown as { focusPoint?: pc.Vec3 } | undefined)?.focusPoint;
+        const dist = focus ? p.distance(focus) : 1;
+        const f = this.camera.forward.clone().mulScalar(dist > 0.01 ? dist : 1);
         const flip = (x: number, y: number, z: number) => `${round(x)},${round(-y)},${round(-z)}`;
         return { camera: flip(p.x, p.y, p.z), lookAt: flip(p.x + f.x, p.y + f.y, p.z + f.z) };
     }
 
     private drawLine3(a: pc.Vec3, b: pc.Vec3, color: pc.Color): void {
-        // engine-internal: AppBase.drawLine exists at runtime but not in the typings
-        (this.app as unknown as { drawLine: (a: pc.Vec3, b: pc.Vec3, c: pc.Color, d?: boolean) => void })
-            .drawLine(a, b, color, false);
+        this.lines.color = color;
+        this.lines.line(a, b);
     }
 
     /**
      * Show/update the WebP render camera as a frustum in the viewport. camera and
      * lookAt are "x,y,z" in CLI render space (raw splat), mapped to viewer space
      * with the sceneRoot R_x(180) flip (x, -y, -z). Pass show=false to hide.
+     * orthoHeight makes it an orthographic camera.
      */
-    setRenderFrustum(camera: string, lookAt: string, fov: number, aspect: number, show: boolean): void {
+    setRenderFrustum(camera: string, lookAt: string, fov: number, aspect: number, show: boolean, orthoHeight: number | null = null): void {
         const parse = (s: string): pc.Vec3 | null => {
             const p = String(s).split(',').map(Number);
             return p.length === 3 && p.every(Number.isFinite) ? new pc.Vec3(p[0], -p[1], -p[2]) : null;
@@ -1064,7 +1076,7 @@ export class SplatViewer {
         const c = parse(camera);
         const l = parse(lookAt);
         this.renderFrustum = show && c && l
-            ? { camera: c, lookAt: l, fov: Number.isFinite(fov) && fov > 0 ? fov : 60, aspect: aspect > 0 ? aspect : 16 / 9 }
+            ? { camera: c, lookAt: l, fov: Number.isFinite(fov) && fov > 0 ? fov : 60, aspect: aspect > 0 ? aspect : 16 / 9, orthoHeight }
             : null;
         // keep the gizmo's backing node on the camera (unless a drag is in flight)
         if (this.renderFrustum && !this.gizmoDragging) {
@@ -1224,14 +1236,22 @@ export class SplatViewer {
         if (right.length() < 1e-4) right = new pc.Vec3(1, 0, 0);
         right.normalize();
         const up = new pc.Vec3().cross(right, fwd).normalize();
-        const halfH = dist * Math.tan((rf.fov * Math.PI / 180) / 2);
+        const halfH = rf.orthoHeight ?? dist * Math.tan((rf.fov * Math.PI / 180) / 2);
         const halfW = halfH * rf.aspect;
         const center = C.clone().add(fwd.clone().mulScalar(dist));
         const corner = (sx: number, sy: number): pc.Vec3 =>
             center.clone().add(right.clone().mulScalar(sx * halfW)).add(up.clone().mulScalar(sy * halfH));
         const tl = corner(-1, 1), tr = corner(1, 1), br = corner(1, -1), bl = corner(-1, -1);
         const col = new pc.Color(1, 0.62, 0.25);
-        for (const cn of [tl, tr, br, bl]) this.drawLine3(C, cn, col); // edges from the eye
+        if (rf.orthoHeight) { // box: near rectangle at the eye + parallel edges
+            const near = [tl, tr, br, bl].map((cn) => cn.clone().sub(center).add(C));
+            [tl, tr, br, bl].forEach((cn, i) => {
+                this.drawLine3(near[i], cn, col);
+                this.drawLine3(near[i], near[(i + 1) % 4], col);
+            });
+        } else {
+            for (const cn of [tl, tr, br, bl]) this.drawLine3(C, cn, col); // edges from the eye
+        }
         this.drawLine3(tl, tr, col); this.drawLine3(tr, br, col);      // far rectangle
         this.drawLine3(br, bl, col); this.drawLine3(bl, tl, col);
         this.drawLine3(C, rf.lookAt, new pc.Color(1, 0.85, 0.3));      // optical axis to the target
