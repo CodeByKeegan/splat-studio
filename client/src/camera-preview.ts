@@ -1,7 +1,6 @@
 // Live "Camera view" panel driver: a second camera renders the WebP render
 // pose to a small RenderTarget and blits the readback into a 2D canvas.
 import * as pc from 'playcanvas';
-import { flipRowsBottomUp } from './line-meshes';
 
 /** The WebP render camera's pose in viewer space (what the preview frames).
  *  orthoHeight (half the view height) is set for an orthographic camera. */
@@ -36,7 +35,8 @@ export class CameraPreview {
             minFilter: pc.FILTER_LINEAR, magFilter: pc.FILTER_LINEAR,
             addressU: pc.ADDRESS_CLAMP_TO_EDGE, addressV: pc.ADDRESS_CLAMP_TO_EDGE
         });
-        this.rt = new pc.RenderTarget({ colorBuffer: this.tex, depth: true, samples: 1 });
+        // Canvas ImageData starts with the top row on both graphics backends.
+        this.rt = new pc.RenderTarget({ colorBuffer: this.tex, depth: true, samples: 1, origin: pc.RENDERTARGET_ORIGIN_TOP });
         const cam = new pc.Entity('webp-preview-cam');
         cam.addComponent('camera', {
             clearColor: new pc.Color(0.055, 0.06, 0.07),
@@ -83,7 +83,7 @@ export class CameraPreview {
             this.reading = false;
             const ctx = this.ctx, img = this.img;
             if (!ctx || !img || !data) return;
-            flipRowsBottomUp(data, img.data, w, h); // RT is bottom-up
+            img.data.set(data);
             ctx.putImageData(img, 0, 0);
         }).catch(() => { this.reading = false; });
     }

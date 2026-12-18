@@ -121,7 +121,7 @@ export function register(server) {
     server.registerTool('render_image', {
         title: 'Render image (WebP)',
         description:
-            'Offline WebP render of a splat via the GPU rasterizer (camera / projection / depth-of-field / motion blur). Returns {jobId}. Camera vectors (camera/lookAt/up + the *End motion-blur vectors) are SPLAT-frame "x,y,z" strings (viewer [x,y,z] -> [x,-y,-z]; render_pose reads/sets the same pose).',
+            'Offline WebP render of a splat via the GPU rasterizer (camera / projection / depth-of-field / motion blur). Returns {jobId}. Camera vectors (camera/lookAt/up + the *End motion-blur vectors) are CLI render-frame "x,y,z" strings (viewer [x,y,z] -> [-x,y,-z]; render_pose reads/sets the same pose).',
         annotations: SAFE,
         inputSchema: {
             project: z.string(),
