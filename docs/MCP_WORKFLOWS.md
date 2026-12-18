@@ -23,13 +23,14 @@ jobs(action: "get",  id: <jobId>)                        → full record: log, o
 
 On `timeout` the job **keeps running server-side** — wait again or `cancel` it.
 
-**2. Three coordinate frames.** The live viewport (`camera`, `viewport_click`,
+**2. Coordinate frames.** The live viewport (`camera`, `viewport_click`,
 `measure`) speaks **viewer-world**. Almost everything the CLI consumes — `convert`
-translate/rotate/filters, `trim_region`, `set_region` (all targets), `render_image`
-cameras, `render_pose`, and `generate_collision`'s crop region — speaks the **splat
-frame**: viewer `[x, y, z]` → `[x, -y, -z]` (a 180° flip about X). The **one
-exception** is the collision *seed*: `generate_collision(seedPos)` and
-`set_collision_gizmo(seed)` use **voxel space**, viewer `[x, y, z]` → `[-x, y, -z]`
+translate/rotate/filters, `trim_region`, `set_region` (all targets), and
+`generate_collision`'s crop region — speaks the **splat frame**: viewer
+`[x, y, z]` → `[x, -y, -z]` (a 180° flip about X). The cameras in
+`render_image` and `render_pose` use the **CLI render world**, while
+`generate_collision(seedPos)` and `set_collision_gizmo(seed)` use **voxel space**.
+Both map viewer `[x, y, z]` → `[-x, y, -z]`
 (180° about Y). Editor tools that hand you CLI-ready numbers (`measure` → `scale`,
 `set_origin` → `translate`, `render_pose`) already do the conversion — prefer them
 over converting by hand.
@@ -138,7 +139,7 @@ render_image(project: "My Scan", input: "room.ply", image: {
 })
 ```
 
-Camera vectors are splat-frame `"x,y,z"` strings (viewer `[x, y, z]` → `[x, -y, -z]`). For depth of field add
+Camera vectors are CLI render-world `"x,y,z"` strings (viewer `[x, y, z]` → `[-x, y, -z]`). For depth of field add
 `fStop: 1.4, focusDistance: 4` (optionally `quality: "draft" | "high"`, or `samples: 64`
 for a fixed count; each sample is a full render). To *see* what the camera will frame before burning a
 render, use the editor: `render_pose(action: "set", camera: [...], lookAt: [...])`

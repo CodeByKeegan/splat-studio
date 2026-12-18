@@ -152,13 +152,14 @@ UI, so an agent's edits are indistinguishable from clicks. Setup:
 
 ## Coordinate frames
 
-Three frames meet in the viewer, and every tool description states which one it
+The viewer handles several coordinate frames, and every tool description states which one it
 speaks:
 
 | Frame | Used by | From viewer coords |
 | --- | --- | --- |
 | Viewer world | camera, viewport clicks, measure | — |
-| Splat (CLI) frame | `-B`/`-S` filters, trim regions, render cameras, translate/scale | `[x, y, z] → [x, −y, −z]` |
+| Splat (CLI) frame | `-B`/`-S` filters, trim regions, translate/scale | `[x, y, z] → [x, −y, −z]` |
+| CLI render world | Render camera, look-at and motion-blur vectors | `[x, y, z] → [−x, y, −z]` |
 | Voxel space | collision seed point / carve capsule | `[x, y, z] → [−x, y, −z]` |
 
 The PLY trim path bakes the same rotation the CLI bakes before its filters run,

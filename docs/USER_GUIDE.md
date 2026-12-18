@@ -340,6 +340,9 @@ rasterizer.
 
 The render camera is also previewed as a **frustum gizmo** in the viewport (and live in
 the [Camera view](#camera-view) tab) so you can see exactly what it will capture.
+The numeric fields are passed to the CLI unchanged. If a saved pose was copied
+with an older viewer and the exported image framed the wrong view, set it again
+with **📷 from viewer**.
 
 ---
 

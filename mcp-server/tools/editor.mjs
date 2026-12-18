@@ -152,7 +152,7 @@ export function register(server) {
     server.registerTool('render_pose', {
         title: 'Render pose',
         description:
-            'Read or set the offline-render (WebP) camera pose shown as a frustum in the viewport. SPLAT frame (viewer [x,y,z] -> [x,-y,-z]) — the same values render_image takes. action="get" -> {camera,lookAt}; "set" takes camera/lookAt as [x,y,z].',
+            'Read or set the offline-render (WebP) camera pose shown as a frustum in the viewport. CLI render frame (viewer [x,y,z] -> [-x,y,-z]) — the same values render_image takes. action="get" -> {camera,lookAt}; "set" takes camera/lookAt as [x,y,z].',
         annotations: SAFE,
         inputSchema: {
             action: z.enum(['get', 'set']),

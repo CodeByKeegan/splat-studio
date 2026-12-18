@@ -70,10 +70,10 @@ All tools carry MCP annotations: `files` and `import_file` are the only destruct
   `job-failed`, `not-found`, `timeout`, `gpu-required`.
 - **Coordinate frames matter.** `camera` + `viewport_click` + `measure` are **viewer-world**.
   Everything the CLI consumes — `convert` transforms/filters, `trim_region`, `set_region` (all
-  targets), `render_image` cameras, `render_pose`, `set_origin`'s returned translate — is the
-  **splat frame**: viewer `[x,y,z]` → `[x,-y,-z]` (R_x(180)). Sole exception:
-  `generate_collision(seedPos)` / `set_collision_gizmo(seed)` are **voxel space**: viewer →
-  `[-x,y,-z]` (R_y(180)). Tool descriptions restate the frame per tool; prefer the editor tools'
+  targets), `set_origin`'s returned translate — is the **splat frame**: viewer `[x,y,z]` →
+  `[x,-y,-z]` (R_x(180)). `render_image` cameras / `render_pose` use **CLI render world**;
+  `generate_collision(seedPos)` / `set_collision_gizmo(seed)` use **voxel space**. Both map
+  viewer `[x,y,z]` → `[-x,y,-z]` (R_y(180)). Tool descriptions restate the frame per tool; prefer the editor tools'
   returned values over hand conversion.
 - **GPU.** `generate_collision` and `--filter-cluster`/floater removal need the GPU → `gpu-required` if
   unavailable. SOG encoding has a CPU fallback (`device:"cpu"`).

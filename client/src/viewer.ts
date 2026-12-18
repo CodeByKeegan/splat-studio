@@ -26,6 +26,9 @@ type RegionDrag =
     | { kind: 'radius'; family: 'region' | 'crop' }
     | null;
 
+// Viewer R_x(180) and CLI render R_z(180) compose to the same R_y(180) in either direction.
+const switchRenderCameraFrame = (x: number, y: number, z: number): pc.Vec3 => new pc.Vec3(-x, y, -z);
+
 /**
  * PlayCanvas viewer: renders a gaussian splat plus its generated collision mesh
  * as a wireframe overlay.
@@ -1042,10 +1045,8 @@ export class SplatViewer {
     }
 
     /**
-     * Camera pose for the WebP renderer's --camera/--look-at, as "x,y,z" strings.
-     * The splat renders under sceneRoot's 180° X flip, so raw-splat space = viewer
-     * space mapped (x, -y, -z); look-at is the viewer's focus distance ahead of
-     * the camera (it sizes the auto ortho height and default DoF focus).
+     * Camera pose for --camera-pos/--camera-target in CLI render space.
+     * Look-at is the viewer's focus distance ahead of the camera.
      */
     cameraRenderPose(): { camera: string; lookAt: string } {
         const p = this.camera.getPosition();
@@ -1053,8 +1054,11 @@ export class SplatViewer {
         const focus = (this.controls as unknown as { focusPoint?: pc.Vec3 } | undefined)?.focusPoint;
         const dist = focus ? p.distance(focus) : 1;
         const f = this.camera.forward.clone().mulScalar(dist > 0.01 ? dist : 1);
-        const flip = (x: number, y: number, z: number) => `${round(x)},${round(-y)},${round(-z)}`;
-        return { camera: flip(p.x, p.y, p.z), lookAt: flip(p.x + f.x, p.y + f.y, p.z + f.z) };
+        const toCli = (x: number, y: number, z: number) => {
+            const v = switchRenderCameraFrame(x, y, z);
+            return `${round(v.x)},${round(v.y)},${round(v.z)}`;
+        };
+        return { camera: toCli(p.x, p.y, p.z), lookAt: toCli(p.x + f.x, p.y + f.y, p.z + f.z) };
     }
 
     private drawLine3(a: pc.Vec3, b: pc.Vec3, color: pc.Color): void {
@@ -1064,14 +1068,13 @@ export class SplatViewer {
 
     /**
      * Show/update the WebP render camera as a frustum in the viewport. camera and
-     * lookAt are "x,y,z" in CLI render space (raw splat), mapped to viewer space
-     * with the sceneRoot R_x(180) flip (x, -y, -z). Pass show=false to hide.
+     * lookAt are "x,y,z" in CLI render space. Pass show=false to hide.
      * orthoHeight makes it an orthographic camera.
      */
     setRenderFrustum(camera: string, lookAt: string, fov: number, aspect: number, show: boolean, orthoHeight: number | null = null): void {
         const parse = (s: string): pc.Vec3 | null => {
             const p = String(s).split(',').map(Number);
-            return p.length === 3 && p.every(Number.isFinite) ? new pc.Vec3(p[0], -p[1], -p[2]) : null;
+            return p.length === 3 && p.every(Number.isFinite) ? switchRenderCameraFrame(p[0], p[1], p[2]) : null;
         };
         const c = parse(camera);
         const l = parse(lookAt);
@@ -1104,7 +1107,10 @@ export class SplatViewer {
     private emitRenderCameraFromNode(): void {
         const pos = this.renderCamNode.getPosition();
         const look = pos.clone().add(this.renderCamNode.forward.clone().mulScalar(this.renderCamDist));
-        const toCli = (v: pc.Vec3) => ({ x: round(v.x), y: round(-v.y), z: round(-v.z) });
+        const toCli = ({ x, y, z }: pc.Vec3) => {
+            const v = switchRenderCameraFrame(x, y, z);
+            return { x: round(v.x), y: round(v.y), z: round(v.z) };
+        };
         this.onRenderCameraMove?.(toCli(pos), toCli(look));
     }
 
