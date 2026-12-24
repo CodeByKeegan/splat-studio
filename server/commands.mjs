@@ -435,7 +435,10 @@ export const buildConvertCommand = ({ input, format, options = {}, workspaceDir 
 
     const base = baseName(input);
     let output = makeName(base);
-    if (outputCollides(output, input, workspaceDir)) output = makeName(`${base}-converted`);
+    if (outputCollides(output, input, workspaceDir)) {
+        output = makeName(`${base}-converted`);
+        for (let i = 2; outputCollides(output, input, workspaceDir); i++) output = makeName(`${base}-converted-${i}`);
+    }
 
     const args = [cliPath, '--no-tty', '-w'];
     if (options.verbose) args.push('--verbose', '--memory'); // diagnostics
@@ -703,7 +706,7 @@ export const buildTrimCommand = ({ input, options = {}, workspaceDir }) => {
 
     const base = baseName(input);
     let output = `${base}-trimmed.ply`;
-    if (outputCollides(output, input, workspaceDir)) output = `${base}-trimmed-2.ply`;
+    for (let i = 2; outputCollides(output, input, workspaceDir); i++) output = `${base}-trimmed-${i}.ply`;
 
     const shapes = `${box ? 'box' : ''}${box && sphere ? '+' : ''}${sphere ? 'sphere' : ''}`;
     return {
