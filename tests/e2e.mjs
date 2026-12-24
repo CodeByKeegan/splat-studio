@@ -213,6 +213,28 @@ try {
         });
     }
 
+    await check('convert skips all occupied output names and reuses its own output', async () => {
+        const base = 'occupied-convert';
+        const file = (suffix) => path.join(projectDir, `${base}${suffix}.ply`);
+        await fsp.copyFile(path.join(projectDir, 'demo-room.ply'), file(''));
+        await fsp.writeFile(file('-converted'), 'first user file');
+        await fsp.writeFile(file('-converted-2'), 'second user file');
+        try {
+            const payload = { input: `${base}.ply`, format: 'ply' };
+            const job = await runJob('/api/convert', payload);
+            assert(job.status === 'done', `job ${job.status}: ${(job.log || '').slice(-200)}`);
+            assert(await fsp.readFile(file('-converted'), 'utf8') === 'first user file', 'first output overwritten');
+            assert(await fsp.readFile(file('-converted-2'), 'utf8') === 'second user file', 'second output overwritten');
+            assert(fs.existsSync(file('-converted-3')), 'missing available output');
+            const again = await runJob('/api/convert', payload);
+            assert(again.status === 'done', `repeat: ${again.status}`);
+            assert(fs.existsSync(file('-converted-3')) && !fs.existsSync(file('-converted-4')), 'repeat should reuse generated output');
+        } finally {
+            for (const suffix of ['', '-converted', '-converted-2', '-converted-3', '-converted-4'])
+                await fsp.rm(file(suffix), { force: true });
+        }
+    });
+
     for (const src of ['demo-room.glb', 'demo-room.csv']) {
         await check(`${src} is listed as a splat and reads back as an input`, async () => {
             const { json } = await api('GET', `/api/files?project=${PROJECT}`);
@@ -763,6 +785,28 @@ try {
         assert(bad.status === 400, `trim with no region should 400, got ${bad.status}`);
         const notSplat = await api('POST', '/api/trim', { project: PROJECT, input: 'gen-grid.mjs', options: { mode: 'remove', box: ['0', '', '', '', '', ''] } });
         assert(notSplat.status === 400, `trim of a non-splat (.mjs) should 400, got ${notSplat.status}`);
+    });
+
+    await check('trim skips all occupied output names and reuses its own output', async () => {
+        const base = 'occupied-trim';
+        const file = (suffix) => path.join(projectDir, `${base}${suffix}.ply`);
+        await fsp.copyFile(path.join(projectDir, 'demo-room.ply'), file(''));
+        await fsp.writeFile(file('-trimmed'), 'first user file');
+        await fsp.writeFile(file('-trimmed-2'), 'second user file');
+        try {
+            const payload = { input: `${base}.ply`, options: { mode: 'remove', box: ['0', '', '', '', '', ''] } };
+            const job = await runJob('/api/trim', payload);
+            assert(job.status === 'done', `job ${job.status}: ${(job.log || '').slice(-200)}`);
+            assert(await fsp.readFile(file('-trimmed'), 'utf8') === 'first user file', 'first output overwritten');
+            assert(await fsp.readFile(file('-trimmed-2'), 'utf8') === 'second user file', 'second output overwritten');
+            assert(fs.existsSync(file('-trimmed-3')), 'missing available output');
+            const again = await runJob('/api/trim', payload);
+            assert(again.status === 'done', `repeat: ${again.status}`);
+            assert(fs.existsSync(file('-trimmed-3')) && !fs.existsSync(file('-trimmed-4')), 'repeat should reuse generated output');
+        } finally {
+            for (const suffix of ['', '-trimmed', '-trimmed-2', '-trimmed-3', '-trimmed-4'])
+                await fsp.rm(file(suffix), { force: true });
+        }
     });
 
     // compressed formats route through a CLI decompress before trimming. .compressed.ply
