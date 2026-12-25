@@ -20,15 +20,25 @@ const TYPE_SIZE = {
     float: 4, float32: 4, double: 8, float64: 8
 };
 
+// Find a complete terminator line, not an occurrence in a comment or
+// a marker whose newline is still outside the current header window.
+const findHeaderEnd = (buf) => {
+    const marker = Buffer.from('end_header');
+    let start = 0;
+    for (let end; (end = buf.indexOf(marker, start)) >= 0; start = end + marker.length) {
+        if (end !== 0 && buf[end - 1] !== 0x0a) continue;
+        const after = end + marker.length;
+        if (buf[after] === 0x0a) return { end, dataStart: after + 1 };
+        if (buf[after] === 0x0d && buf[after + 1] === 0x0a) return { end, dataStart: after + 2 };
+    }
+    return null;
+};
+
 // parse the PLY header → { format, vertexCount, props, byName, stride, dataStart }
 const parseHeader = (buf) => {
-    const marker = Buffer.from('end_header');
-    const end = buf.indexOf(marker);
-    if (end < 0) throw new Error('not a PLY file (no end_header)');
-    // advance past the marker and the following line terminator (LF or CRLF)
-    let dataStart = end + marker.length;
-    if (buf[dataStart] === 0x0d) dataStart++; // CR
-    if (buf[dataStart] === 0x0a) dataStart++; // LF
+    const terminator = findHeaderEnd(buf);
+    if (!terminator) throw new Error('not a PLY file (no end_header)');
+    const { end, dataStart } = terminator;
     const lines = buf.toString('ascii', 0, end).split('\n').map((l) => l.trim());
     if (lines[0] !== 'ply') throw new Error('not a PLY file');
     let format = null;
@@ -117,7 +127,7 @@ export const trimPly = async (srcAbs, outAbs, { box, sphere, mode = 'remove' }, 
         // header window: grow until end_header appears (cap 4 MB — real headers are KBs)
         const HEADER_CAP = 4 * 1024 * 1024;
         let headBuf = Buffer.alloc(0);
-        while (headBuf.indexOf('end_header') < 0 && headBuf.length < Math.min(size, HEADER_CAP)) {
+        while (!findHeaderEnd(headBuf) && headBuf.length < Math.min(size, HEADER_CAP)) {
             const next = Math.min(size, HEADER_CAP, Math.max(64 * 1024, headBuf.length * 2));
             const buf = Buffer.alloc(next);
             const { bytesRead } = await fh.read(buf, 0, next, 0);

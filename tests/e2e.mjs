@@ -781,6 +781,39 @@ try {
         });
     }
 
+    await check('trim requires a complete end_header line (comments and window boundaries)', async () => {
+        for (const [format, eol, comment, boundary] of [
+            ['binary_little_endian', '\n', true, false],
+            ['ascii', '\r\n', true, false],
+            ['binary_little_endian', '\r\n', false, true],
+            ['ascii', '\n', true, true]
+        ]) {
+            const name = 'terminator-' + format + (boundary ? '-boundary' : '-comment');
+            let header = ['ply', 'format ' + format + ' 1.0', 'element vertex 2',
+                'property float x', 'property float y', 'property float z'].join(eol) + eol;
+            if (comment) header += 'comment generated metadata: end_header follows' + eol;
+            if (boundary) {
+                // The first 64 KiB window ends before the terminator's final LF.
+                const end = 64 * 1024 - ('end_header'.length + eol.length - 1);
+                header += 'comment ' + 'x'.repeat(end - header.length - 8 - eol.length) + eol;
+            }
+            header += 'end_header' + eol;
+            const binary = Buffer.alloc(24);
+            binary.writeFloatLE(2, 12);
+            const ascii = format === 'ascii';
+            const body = ascii ? Buffer.from(['0 0 0', '2 0 0', ''].join(eol)) : binary;
+            await fsp.writeFile(path.join(projectDir, name + '.ply'), Buffer.concat([Buffer.from(header), body]));
+            const job = await runJob('/api/trim', { input: name + '.ply', options: {
+                mode: 'remove', box: [-0.5, -0.5, -0.5, 0.5, 0.5, 0.5]
+            } });
+            assert(job.status === 'done', name + ': ' + (job.log || '').slice(-200));
+            const expected = Buffer.concat([Buffer.from(header.replace('element vertex 2', 'element vertex 1')),
+                ascii ? Buffer.from('2 0 0\n') : binary.subarray(12)]);
+            const result = await fsp.readFile(path.join(projectDir, name + '-trimmed.ply'));
+            assert(result.equals(expected), name + ': incorrect header or surviving vertex');
+        }
+    });
+
     await check('trim of a truncated binary PLY errors clearly (no silent corrupt output)', async () => {
         // header declares 3 vertices (x,y,z float32 = 12 bytes each) but the body is short
         const header = 'ply\nformat binary_little_endian 1.0\nelement vertex 3\n'
