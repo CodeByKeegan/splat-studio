@@ -12,6 +12,8 @@ export interface FileEntry {
     gaussians?: number;
     /** kind 'lod' only: per-LOD-level gaussian counts */
     lodCounts?: number[];
+    /** unsupported viewer format; asset remains usable by conversion jobs */
+    viewerWarning?: string;
 }
 
 export interface Viewable {
