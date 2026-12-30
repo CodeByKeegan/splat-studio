@@ -167,7 +167,7 @@ export const refreshFiles = async (highlight?: Set<string>) => {
             eye.textContent = '👁';
             eye.dataset.name = f.name;
             eye.dataset.view = f.viewable;
-            eye.title = EYE_HINTS[f.viewable];
+            eye.title = f.viewerWarning ?? EYE_HINTS[f.viewable];
             eye.onclick = () => void toggleFileEye(eye, f.name, f.viewable!);
             li.appendChild(eye);
         } else {
@@ -259,6 +259,11 @@ export const viewFile = async (name: string, as: api.ViewKind): Promise<boolean>
     const v = viewer;
     if (!v) { showToast('Viewer is still starting up', true); return false; }
     try {
+        if (as === 'splat' && /\.sog$/i.test(name) && !v.isFileLoaded(name)) {
+            // A job/MCP/undo load may not have a fresh Files panel row.
+            const warning = (await api.listFiles()).find((f) => f.name === name)?.viewerWarning;
+            if (warning) { showToast(`${name}: ${warning}`, true); return false; }
+        }
         const url = api.fileUrl(name);
         const filename = name.split('/').pop()!;
         if (!(as === 'splat' && v.isFileLoaded(name))) showToast(`Loading ${name}…`); // re-show is instant

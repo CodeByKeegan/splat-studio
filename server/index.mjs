@@ -153,6 +153,7 @@ const listFiles = async (projectDir) => {
             const counts = await countsFor(abs, st.mtimeMs, rel);
             if (counts?.gaussians !== undefined) entry.gaussians = counts.gaussians;
             if (counts?.lodCounts !== undefined) entry.lodCounts = counts.lodCounts;
+            if (counts?.viewerWarning !== undefined) entry.viewerWarning = counts.viewerWarning;
         }
         return entry;
     };

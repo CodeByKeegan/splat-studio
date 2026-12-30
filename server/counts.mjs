@@ -45,18 +45,21 @@ const readPlyCounts = async (abs) => {
 };
 
 // .sog (ZIP): locate meta.json via the central directory using ranged reads
-// only (archives can be GBs). ZIP64 (0xffffffff fields) out of scope -> null.
+// only (archives can be GBs). ZIP64 is unsupported by the viewer.
+const zip64Warning = { viewerWarning: "ZIP64 SOG bundle is too large for the viewer — use streamed LOD instead." };
 const readSogCounts = async (abs) => {
     const { size } = await fs.stat(abs);
     const tail = await readRange(abs, Math.max(0, size - 66 * 1024), Math.min(size, 66 * 1024));
     let eocd = -1; // scan backwards over a possible archive comment
     for (let i = tail.length - 22; i >= 0 && eocd < 0; i--) {
-        if (tail.readUInt32LE(i) === 0x06054b50) eocd = i;
+        if (tail.readUInt32LE(i) === 0x06054b50 && i + 22 + tail.readUInt16LE(i + 20) === tail.length) eocd = i;
     }
     if (eocd < 0) return null;
     const cdSize = tail.readUInt32LE(eocd + 12);
     const cdOffset = tail.readUInt32LE(eocd + 16);
-    if (cdSize === 0xffffffff || cdOffset === 0xffffffff || cdSize > 4 * 1024 * 1024 || cdOffset + cdSize > size) return null;
+    // ZIP64 uses sentinel fields and may include a locator before the EOCD.
+    if (cdSize === 0xffffffff || cdOffset === 0xffffffff || (eocd >= 20 && tail.readUInt32LE(eocd - 20) === 0x07064b50)) return zip64Warning;
+    if (cdSize > 4 * 1024 * 1024 || cdOffset + cdSize > size) return null;
     const cd = await readRange(abs, cdOffset, cdSize);
     if (cd.length !== cdSize) return null;
     for (let p = 0; p + 46 <= cd.length && cd.readUInt32LE(p) === 0x02014b50;) {
@@ -68,7 +71,8 @@ const readSogCounts = async (abs) => {
         const localOffset = cd.readUInt32LE(p + 42);
         if (p + 46 + nameLen > cd.length) return null;
         if (cd.toString('utf8', p + 46, p + 46 + nameLen) === 'meta.json') {
-            if (compSize === 0xffffffff || localOffset === 0xffffffff || compSize > 8 * 1024 * 1024) return null;
+            if (compSize === 0xffffffff || localOffset === 0xffffffff) return zip64Warning;
+            if (compSize > 8 * 1024 * 1024) return null;
             const local = await readRange(abs, localOffset, 30);
             if (local.length < 30 || local.readUInt32LE(0) !== 0x04034b50) return null;
             // data start uses the LOCAL header's name/extra lengths

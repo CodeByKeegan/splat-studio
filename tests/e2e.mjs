@@ -710,6 +710,63 @@ try {
         }
     });
 
+    await check('files listing: ZIP64 SOG is flagged for the viewer but remains listed', async () => {
+        // Tiny ZIP64 archive footer exercises the same bounded tail read without
+        // allocating a >4 GiB test archive.
+        const eocd64 = Buffer.alloc(56);
+        eocd64.writeUInt32LE(0x06064b50, 0);
+        eocd64.writeBigUInt64LE(44n, 4);
+        eocd64.writeUInt16LE(45, 12);
+        eocd64.writeUInt16LE(45, 14);
+        const locator = Buffer.alloc(20);
+        locator.writeUInt32LE(0x07064b50, 0);
+        locator.writeUInt32LE(1, 16);
+        const eocd = Buffer.alloc(22);
+        eocd.writeUInt32LE(0x06054b50, 0);
+        eocd.writeUInt32LE(0xffffffff, 12);
+        eocd.writeUInt32LE(0xffffffff, 16);
+        await fsp.writeFile(path.join(ws, PROJECT, 'zip64.sog'), Buffer.concat([eocd64, locator, eocd]));
+        // A ZIP64 locator can also be present with ordinary-size EOCD fields.
+        const locatorOnly = Buffer.from(eocd);
+        locatorOnly.writeUInt32LE(0, 12);
+        locatorOnly.writeUInt32LE(0, 16);
+        await fsp.writeFile(path.join(ws, PROJECT, 'zip64-locator.sog'), Buffer.concat([eocd64, locator, locatorOnly]));
+        // Ordinary archive with comment containing an apparent EOCD signature.
+        const meta = Buffer.from('{"count":42}'), name = Buffer.from('meta.json');
+        const local = Buffer.alloc(30), cd = Buffer.alloc(46), ordinaryEnd = Buffer.alloc(22);
+        local.writeUInt32LE(0x04034b50, 0);
+        local.writeUInt32LE(meta.length, 18);
+        local.writeUInt32LE(meta.length, 22);
+        local.writeUInt16LE(name.length, 26);
+        cd.writeUInt32LE(0x02014b50, 0);
+        cd.writeUInt32LE(meta.length, 20);
+        cd.writeUInt32LE(meta.length, 24);
+        cd.writeUInt16LE(name.length, 28);
+        ordinaryEnd.writeUInt32LE(0x06054b50, 0);
+        ordinaryEnd.writeUInt16LE(1, 8);
+        ordinaryEnd.writeUInt16LE(1, 10);
+        ordinaryEnd.writeUInt32LE(cd.length + name.length, 12);
+        ordinaryEnd.writeUInt32LE(local.length + name.length + meta.length, 16);
+        const comment = Buffer.alloc(24);
+        comment.writeUInt32LE(0x06054b50, 0);
+        ordinaryEnd.writeUInt16LE(comment.length, 20);
+        await fsp.writeFile(path.join(ws, PROJECT, 'comment.sog'), Buffer.concat([local, name, meta, cd, name, ordinaryEnd, comment]));
+        const { status, json } = await api('GET', `/api/files?project=${PROJECT}`);
+        assert(status === 200, `status ${status}`);
+        const file = json.files.find((f) => f.name === 'zip64.sog');
+        assert(file?.viewable === 'splat', 'ZIP64 should remain available as a conversion input');
+        assert(file.gaussians === undefined, 'ZIP64 should not report an unverified count');
+        assert(file.viewerWarning?.includes('use streamed LOD'), `warning ${file.viewerWarning}`);
+        assert(!json.files.find((f) => f.name === 'demo-room.ply')?.viewerWarning, 'ordinary splat flagged');
+        assert(json.files.find((f) => f.name === 'zip64-locator.sog')?.viewerWarning?.includes('use streamed LOD'), 'ZIP64 locator not recognized');
+        const ordinary = json.files.find((f) => f.name === 'comment.sog');
+        assert(ordinary?.gaussians === 42 && !ordinary.viewerWarning, 'normal commented ZIP misclassified');
+        for (const name of ['zip64.sog', 'zip64-locator.sog', 'comment.sog']) {
+            const del = await api('DELETE', `/api/files/${name}?project=${PROJECT}`);
+            assert(del.status === 200, `cleanup delete -> ${del.status}`);
+        }
+    });
+
     // a hostile .sog whose meta.json inflates far past its compressed size must be
     // ignored (decompressed-size cap), never parsed or ballooned in memory
     await check('files listing: crafted .sog decompression bomb yields no count, listing survives', async () => {
